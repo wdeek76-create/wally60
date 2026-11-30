@@ -30,3 +30,6 @@ Prices are converted as shown (no fee added); anything under 3% or over 97% (fee
 
 ## v3.3
 - Works on 4Cx too (4cx.com / .io / .co / .us).
+
+## v3.4
+- Novig's 3% fee on winnings is baked in from Dec 1 2026 (like ProphetX's 2%): odds shown, the bet-slip label and the to-win amounts are all after the fee.

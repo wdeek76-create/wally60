@@ -19,7 +19,10 @@
 
   // ProphetX takes 2% of what you win: on its pages the odds shown are what you actually get after the fee
   const IS_PX = /(^|\.)prophetx\.co$/i.test(location.hostname), PX_FEE = 0.02;
-  const netDec = p => 1 + (1 / p - 1) * (IS_PX ? 1 - PX_FEE : 1);   // decimal odds after the fee
+  // Novig: 3% of winnings from Dec 1 2026 (midnight ET)
+  const IS_NV = /(^|\.)novig\.(us|com|co|app)$/i.test(location.hostname), NV_FEE = 0.03, NV_FEE_FROM = Date.parse('2026-12-01T05:00:00Z');
+  const FEE = () => IS_PX ? PX_FEE : (IS_NV && Date.now() >= NV_FEE_FROM) ? NV_FEE : 0;
+  const netDec = p => 1 + (1 / p - 1) * (1 - FEE());   // decimal odds after the fee
   const amOfDec = d => d >= 2 ? Math.round((d - 1) * 100) : -Math.round(100 / (d - 1));
   const american = p => {               // p = win chance 0-1
     if (!(p >= 0.03 && p <= 0.97)) return null;
@@ -105,7 +108,7 @@
   const bEnter = mk('Enter places the order (presses the slip\'s Place / Submit button) -- tap to turn on / off', () => { enterOn = !enterOn; store.set('amxEnter', enterOn ? '1' : '0'); paint(); });
   function paint(){
     if (window.top !== window) return;
-    bOn.textContent = off ? 'AMX OFF · %/¢' : `AMX ON${IS_PX ? ' · fee in' : ''}`;
+    bOn.textContent = off ? 'AMX OFF · %/¢' : `AMX ON${FEE() ? ` · ${Math.round(FEE()*100)}% fee in` : ''}`;
     bOn.style.background = off ? '#3f3f46' : '#16a34a'; bOn.style.color = '#fff';
     bWin.textContent = winAmt ? `Win $${winAmt}` : 'Win off'; bWin.style.background = '#111'; bWin.style.color = winAmt ? '#fff' : '#9ca3af';
     bEnter.textContent = enterOn ? '⏎ Enter bets' : '⏎ off'; bEnter.style.background = enterOn ? '#1d4ed8' : '#111'; bEnter.style.color = enterOn ? '#fff' : '#9ca3af';
@@ -170,7 +173,7 @@
     const parts = [];
     if (stake > 0) parts.push(`${usd(stake)} wins ${usd(stake * (d - 1))} at ${am}`); else parts.push(am);
     if (winAmt) parts.push(`to win ${usd(winAmt)}: bet ${usd(winAmt / (d - 1))}`);
-    lab.textContent = parts.join('  ·  ') + (IS_PX ? '  (fee in)' : '');
+    lab.textContent = parts.join('  ·  ') + (FEE() ? `  (${Math.round(FEE()*100)}% fee in)` : '');
     if (!lab.isConnected) document.body.appendChild(lab);
     const r = el.getBoundingClientRect(); lab.style.display = 'block';
     lab.style.left = Math.max(4, Math.min(innerWidth - lab.offsetWidth - 4, r.left)) + 'px';
