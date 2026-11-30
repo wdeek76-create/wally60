@@ -5542,7 +5542,7 @@ async function copyEnsemble(mode) {
     if (m.exact.some(o => _ooPlayable(o.price, pt?.odds))) return true;
     return _ooGroupOther(p, m.other).some(g => g.pt && g.rows.some(o => _ooPlayable(o.price, g.pt.odds)));
   };
-  const copyPlays = mode === 'partners' ? plays.filter(_inRange) : plays;
+  const copyPlays = mode === 'partners' ? plays.filter(p => !_ensUntracked(p) && _inRange(p)) : plays; // + not dropped by Nick's card
   const _dropped = plays.length - copyPlays.length;
   if (_dropped) console.log('[copy] left out of the partners copy (nothing at/better than play-to):', plays.filter(p => !_inRange(p)).map(p => p.player + ' ' + p.side + p.line).join(', '));
   if (!copyPlays.length) { alert('Nothing in range right now — every pick\'s books are below its play-to.'); return; }
@@ -6283,7 +6283,7 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
   const cardShown = []; // rows actually drawn on the card → Sent tracker
   const setBtn = t => { if (btn) btn.textContent = t; };
   const orig = btn ? btn.textContent : '';
-  const plays = _sendPlays(p => _tierOk(p) && _yardsOk(p) && _projAgreesWithSide(p) && !_kickoffPassed(p) && _newOk(p) && _stillGoodLive(p));
+  const plays = _sendPlays(p => _tierOk(p) && _yardsOk(p) && _projAgreesWithSide(p) && !_kickoffPassed(p) && _newOk(p) && _stillGoodLive(p) && (forNick || !_ensUntracked(p))); // Partners card: not what Nick's card dropped
   if (!plays.length) { alert('No pending ensemble plays in the selected tier (after yardage projection check).'); return; }
   if (typeof html2canvas === 'undefined') { alert('html2canvas failed to load (offline?).'); return; }
 
@@ -6319,7 +6319,7 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
   const _ooHeadOf = p => ooHeadByPlayer[p.player] || null;
   {
     const pidByPlay = {};
-    plays.forEach(p => { const r = (oddsByGame[p.game || ''] || []).find(o => o.player_id && _ooNormName(o.selection || o.name) === _ooNormName(p.player)); if (r) pidByPlay[p.player] = r.player_id; });
+    plays.forEach(p => { const rows = oddsByGame[p.game || ''] || [], who = _ooResolveName(p.player, rows); const r = rows.find(o => o.player_id && _ooNormName(o.selection || o.name) === who); if (r) pidByPlay[p.player] = r.player_id; });
     const pids = [...new Set(Object.values(pidByPlay))];
     for (let i = 0; i < pids.length; i += 10) {
       try { const r = await opticodds.fetch('/players', { id: pids.slice(i, i + 10) }); (r?.data || []).forEach(d => { if (d?.id && d.logo) ooHeads[d.id] = d.logo; }); } catch (e) {}
@@ -7659,8 +7659,20 @@ async function ooFetchFixtureOdds(fixtureId, extra={}){
 }
 
 // Match one tool prop to OpticOdds odds rows -> { exact:[...], other:[...] }
+// Books sometimes use a different first name ("Kenneth" Gainwell vs our "Kenny"). No exact match ->
+// the one player in THIS game's rows with the same last name and first initial (never a guess
+// between two). Without this a pick with that player got no books at all.
+function _ooResolveName(player, odds){
+  const who = _ooNormName(player);
+  const names = [...new Set((odds||[]).map(o => _ooNormName(o.selection || o.name)).filter(Boolean))];
+  if (names.includes(who)) return who;
+  const parts = who.split(' '); const last = parts[parts.length-1], ini = (parts[0]||'')[0];
+  if (!last || !ini) return who;
+  const cand = names.filter(n => { const q = n.split(' '); return q[q.length-1] === last && (q[0]||'')[0] === ini; });
+  return cand.length === 1 ? cand[0] : who;
+}
 function ooMatchProp(p, odds){
-  const who=_ooNormName(p.player);
+  const who=_ooResolveName(p.player, odds);
   const wantLine=(p.side==='O')?'over':'under';
   const rows = odds.filter(o =>
     _ooMarketMatches(o.market, p.market) &&
