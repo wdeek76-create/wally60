@@ -2846,7 +2846,7 @@ function checkStorageHealth() {
 }
 
 // Order-book snapshots / book lists are only needed while a bet is open: graded bets are stored without them (the record, price, CLV and projections stay)
-const _BULKY_KEYS = new Set(["liq", "liqLevels", "liqBooks", "ooBooks", "keyOff", "altBooks", "sourcePrices", "lineBooks", "_cardHead", "hist"]);
+const _BULKY_KEYS = new Set(["liq", "liqLevels", "liqBooks", "ooBooks", "keyOff", "altBooks", "sourcePrices", "lineBooks", "_cardHead", "hist", "links"]);
 function _slimGraded(k, v) { return (_BULKY_KEYS.has(k) && this && this.result && this.result !== "pending") ? undefined : v; }
 function saveBets() {
   const json = JSON.stringify(bets, _slimGraded);
@@ -26391,6 +26391,36 @@ async function _lineupEnsureGames() {
   } catch (e) {}
   return _lineupGames;
 }
+// Bet-slip links under a picture: one bold line per pick, then each of our books at the pick's line (within the alt allowance) as
+// "Book -135 · Mobile | Desktop" (masked links in <> so Discord shows no preview cards). Mobile = the app link (an https universal link,
+// or our redirector for a bare app scheme); Desktop = the book's web link. A book with neither is left out.
+function _mLinksLines(b) {
+  const L = b.links || {}; const backend = getOOBackend(); const nm = bk => BOOK_CODE_NAMES[String(bk || "").trim().toUpperCase()] || bk;
+  const order = typeof ALT_BOOKS_ORDER !== "undefined" ? ALT_BOOKS_ORDER : [];
+  const rows = Object.keys(L).filter(k => !k.includes("@")).map(k => ({ book: nm(k), odds: L[k].odds, url: L[k].url })).filter(x => _mOurBook(x.book) && x.odds != null && _mAltInRange(b, x.odds))
+    .sort((x, y) => y.odds - x.odds || order.indexOf(x.book) - order.indexOf(y.book));
+  const out = [];
+  rows.forEach(x => {
+    const dl = x.url; let mobile = null, desktop = null;
+    if (typeof dl === "string") { mobile = /^https?:\/\//i.test(dl) ? dl : null; }
+    else if (dl && typeof dl === "object") { mobile = resolveShareLink({ ios: dl.ios, android: dl.android, desktop: null }, backend, x.book) || (dl.desktop && /^https?:\/\//i.test(dl.desktop) ? dl.desktop : null); desktop = dl.desktop && /^https?:\/\//i.test(dl.desktop) ? dl.desktop : null; }
+    if (!mobile && !desktop) return;
+    if (!desktop && mobile && !/\/api\/go\?/.test(mobile)) desktop = mobile;   // a universal https link works on desktop too
+    const parts = []; if (mobile) parts.push(`[Mobile](<${mobile}>)`); if (desktop) parts.push(`[Desktop](<${desktop}>)`);
+    out.push(`${x.book} ${_mFmtOdds(x.odds)} \u00b7 ${parts.join("  |  ")}`);
+  });
+  if (!out.length) return "";
+  return `**${displayPlayerName(b.player)} ${b.ou === "over" ? "o" : "u"}${b.line} ${String(b.stat || "").toUpperCase()}**\n${out.join("\n")}`;
+}
+// Posts the links for these picks as plain messages right after the picture (chunked under Discord's 2000-character limit). Quiet when there are none.
+async function _mPostLinks(hook, picks) {
+  const blocks = (picks || []).map(_mLinksLines).filter(Boolean); if (!blocks.length) return 0;
+  const chunks = []; let cur = "";
+  blocks.forEach(bl => { if ((cur + "\n\n" + bl).length > 1900 && cur) { chunks.push(cur); cur = bl; } else cur = cur ? cur + "\n\n" + bl : bl; }); if (cur) chunks.push(cur);
+  let n = 0;
+  for (const c of chunks) { try { const r = await fetch(hook + (hook.includes("?") ? "&" : "?") + "wait=true", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: c, allowed_mentions: { parse: [] }, flags: 4 }) }); if (r.ok) n++; } catch (e) {} }
+  return n;
+}
 // Real tip-off is ~10 minutes after the listed time (an "8:00" game tips at 8:10). A post ends with "starts in 42 minutes (8:10 PM)" as a
 // Discord live countdown (<t:unix:R> renders in each reader's own clock and keeps counting). A pick's gameTime is the listed Eastern clock.
 const MORNING_TIP_DELAY_MIN = 10;
@@ -28835,14 +28865,14 @@ async function _morningCardHtml(picks, mode) {
 }
 // TIP OFF picture: the ensemble card layout (headshot + name, anchor / EV pills, matchup, line + best price, sources), Sharpr palette, two cards per row.
 // Look of the Tip Off card. "a" is the plain look; "b" gradient panels + gradient rules + small source chips; "c" gradient + text sources; "d" glow + bars.
-const TIPOFF_CARD_THEME = "a";
+const TIPOFF_CARD_THEME = "d";
 function _tipTheme() {
   const k = (typeof window !== "undefined" && window._tipThemeOverride) || TIPOFF_CARD_THEME;
   const T = {
     a: { page: "#0f141c", card: "#1c2330", border: "#2f3a48", rule: "", src: "pill", shadow: "0 10px 30px rgba(0,0,0,.35)" },
     b: { page: "linear-gradient(160deg,#111826 0%,#0b1018 100%)", card: "linear-gradient(180deg,#222c3b 0%,#182030 100%)", border: "#34404f", rule: "linear-gradient(90deg,rgba(120,150,190,0) 0%,rgba(120,150,190,.55) 18%,rgba(120,150,190,.55) 82%,rgba(120,150,190,0) 100%)", src: "mini", srcColor: "#9fb3cc", shadow: "0 12px 34px rgba(0,0,0,.45)" },
     c: { page: "linear-gradient(160deg,#111826 0%,#0b1018 100%)", card: "linear-gradient(180deg,#222c3b 0%,#182030 100%)", border: "#34404f", rule: "linear-gradient(90deg,rgba(120,150,190,0) 0%,rgba(120,150,190,.55) 18%,rgba(120,150,190,.55) 82%,rgba(120,150,190,0) 100%)", src: "text", srcColor: "#9fb3cc", shadow: "0 12px 34px rgba(0,0,0,.45)" },
-    d: { page: "radial-gradient(ellipse 70% 45% at 20% 0%,rgba(47,124,246,.16) 0%,rgba(47,124,246,0) 60%),#0e131b", card: "linear-gradient(180deg,#1f2938 0%,#1a2230 100%)", border: "#3a4656", rule: "linear-gradient(90deg,rgba(47,124,246,0) 0%,rgba(47,124,246,.7) 50%,rgba(47,124,246,0) 100%)", src: "bars", srcColor: "#5aa9ff", shadow: "0 14px 40px rgba(0,0,0,.5)" },
+    d: { page: "radial-gradient(ellipse 70% 45% at 20% 0%,rgba(47,124,246,.16) 0%,rgba(47,124,246,0) 60%),#0e131b", card: "linear-gradient(180deg,#1f2938 0%,#1a2230 100%)", border: "#3a4656", rule: "linear-gradient(90deg,rgba(47,124,246,0) 0%,rgba(47,124,246,.7) 50%,rgba(47,124,246,0) 100%)", src: "bars", srcColor: "#5aa9ff", lineGlow: true, shadow: "0 14px 40px rgba(0,0,0,.5)" },
   };
   return T[k] || T.a;
 }
@@ -28889,13 +28919,13 @@ async function _tipoffCardHtml(picks, mode, recap) {
     const srcRow = !srcList.length ? "" : J + (
       TT.src === "mini" ? `<div style="display:flex;flex-wrap:wrap;gap:6px;padding:9px 16px 11px;">${srcList.map(x => `<span style="${mono}font-size:11px;display:inline-flex;align-items:center;gap:6px;background:${x.c}12;border:1px solid ${x.c}3a;border-radius:8px;padding:4px 9px;white-space:nowrap;"><b style="color:${x.c};">${x.label}</b><span style="color:#fff;font-weight:800;">${x.pj != null ? Number(x.pj).toFixed(1) : "\u2014"}</span>${x.mins != null ? `<span style="color:#7f8a99;">${x.mins}m</span>` : ""}<b style="color:${x.ec};">${evTxt(x)}</b>${x.spt != null ? `<span style="color:#fbbf24;font-weight:800;">\u2192 ${odds(x.spt)}</span>` : ""}</span>`).join("")}</div>`
       : TT.src === "text" ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:3px 18px;padding:9px 16px 11px;">${srcList.map(x => `<div style="${mono}font-size:11px;display:flex;align-items:center;gap:7px;white-space:nowrap;"><span style="width:7px;height:7px;border-radius:50%;background:${x.c};flex:0 0 auto;"></span><b style="color:${x.c};min-width:44px;">${x.label}</b><span style="color:#fff;font-weight:800;">${x.pj != null ? Number(x.pj).toFixed(1) : "\u2014"}</span>${x.mins != null ? `<span style="color:#7f8a99;">${x.mins}m</span>` : ""}<span style="flex:1;"></span>${x.f != null ? `<span style="color:#8d98a8;">${odds(x.f)}</span>` : ""}<b style="color:${x.ec};min-width:52px;text-align:right;">${evTxt(x)}</b>${x.spt != null ? `<span style="color:#fbbf24;font-weight:800;">\u2192 ${odds(x.spt)}</span>` : `<span style="width:62px;"></span>`}</div>`).join("")}</div>`
-      : TT.src === "bars" ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:5px 10px;padding:9px 16px 11px;">${srcList.map(x => `<div style="${mono}font-size:11px;display:flex;align-items:center;gap:8px;white-space:nowrap;border-left:3px solid ${x.c};background:linear-gradient(90deg,${x.c}1c,${x.c}00 70%);border-radius:0 8px 8px 0;padding:4px 10px;"><b style="color:${x.c};min-width:44px;">${x.label}</b><span style="color:#fff;font-weight:800;">${x.pj != null ? Number(x.pj).toFixed(1) : "\u2014"}</span>${x.mins != null ? `<span style="color:#7f8a99;">${x.mins}m</span>` : ""}<span style="flex:1;"></span><b style="color:${x.ec};">${evTxt(x)}</b>${x.spt != null ? `<span style="color:#fbbf24;font-weight:800;">\u2192 ${odds(x.spt)}</span>` : ""}</div>`).join("")}</div>`
+      : TT.src === "bars" ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:5px 10px;padding:9px 16px 11px;">${srcList.map(x => `<div style="${mono}font-size:11px;display:flex;align-items:center;gap:8px;white-space:nowrap;border-left:3px solid ${x.c};background:${x.c}0d;border-radius:0 8px 8px 0;padding:4px 10px;"><b style="color:${x.c};min-width:44px;">${x.label}</b><span style="color:#fff;font-weight:800;">${x.pj != null ? Number(x.pj).toFixed(1) : "\u2014"}</span>${x.mins != null ? `<span style="color:#7f8a99;">${x.mins}m</span>` : ""}<span style="flex:1;"></span><b style="color:${x.ec};">${evTxt(x)}</b>${x.spt != null ? `<span style="color:#fbbf24;font-weight:800;">\u2192 ${odds(x.spt)}</span>` : ""}</div>`).join("")}</div>`
       : `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:10px 16px 12px;${BT}">${srcList.map(x => `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;background:${x.c}14;border:1px solid ${x.c}3d;border-left:3px solid ${x.c};border-radius:10px;padding:6px 12px;white-space:nowrap;"><span style="${mono}font-size:12px;"><b style="color:${x.c};letter-spacing:.3px;">${x.label}</b> <span style="color:#fff;font-weight:800;">${x.pj != null ? Number(x.pj).toFixed(1) : "\u2014"}</span>${x.mins != null ? ` <span style="color:#8d98a8;font-weight:600;">${x.mins}m</span>` : ""}</span><span style="${mono}font-size:12px;">${x.f != null ? `<span style="color:#aab4c3;font-weight:600;">${odds(x.f)}</span> ` : ""}<b style="color:${x.ec};">${evTxt(x)}</b>${x.spt != null ? ` <span style="color:#fbbf24;font-weight:800;">\u2192 ${odds(x.spt)}</span>` : ""}</span></div>`).join("")}</div>`);
     const status = _mStatusPills(b, esc, nick);
     return `<div style="background:${TT.card};border:1px solid ${TT.border};border-radius:20px;overflow:hidden;box-shadow:${TT.shadow};">
       <div style="display:flex;align-items:center;gap:12px;padding:12px 16px;${BB}">${face(b.player, 48)}<div style="flex:1;min-width:0;"><div style="font:800 20px 'Plus Jakarta Sans';color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(displayPlayerName(b.player))}</div>${nick && b.expMin != null ? `<div style="${mono}font-size:12px;color:#8d98a8;">${Math.round(b.expMin)} min projected</div>` : ""}</div>${pills}</div>
       ${J}<div style="display:flex;align-items:center;gap:8px;padding:9px 16px;${BB}">${game}<span style="flex:1;"></span>${games.length > 1 ? `<span style="${mono}font-size:13px;color:#8d98a8;">${esc(_mTipClock(b) || timeOf(b))}</span>` : ""}</div>${status ? `<div style="padding:4px 16px 0;">${status}</div>` : ""}
-      ${J}<div style="display:flex;align-items:center;gap:14px;padding:12px 16px;"><div style="flex:1;"><div style="font:800 24px 'Plus Jakarta Sans';color:${over ? "#3ddc97" : "#f87171"};">${over ? "O" : "U"} ${b.line} <span style="color:#8d98a8;font-weight:600;font-size:18px;">\u00b7 ${esc(String(stat(b)).toUpperCase())}</span></div>${pt ? `<div style="font:700 17px 'Plus Jakarta Sans';color:#cfd6e0;margin-top:5px;">play to <span style="${mono}font-size:19px;font-weight:800;color:#fff;">${pt}</span></div>` : ""}</div>${bookLogo(bookN, 34)}<div style="text-align:right;"><div style="${mono}font-weight:800;font-size:26px;color:#5aa9ff;">${odds(b.odds)}</div>${exch && liq != null ? `<div style="${mono}font-size:12px;color:#3ddc97;font-weight:700;">$${Math.round(liq)}</div>` : ""}</div></div>
+      ${J}<div style="display:flex;align-items:center;gap:14px;padding:12px 16px;${TT.lineGlow ? `background:radial-gradient(ellipse 55% 140% at 0% 50%,${over ? "rgba(61,220,151,.22)" : "rgba(248,113,113,.22)"} 0%,rgba(0,0,0,0) 70%);` : ""}"><div style="flex:1;"><div style="font:800 24px 'Plus Jakarta Sans';color:${over ? "#3ddc97" : "#f87171"};">${over ? "O" : "U"} ${b.line} <span style="color:#e6edf5;font-weight:800;font-size:18px;letter-spacing:.3px;">\u00b7 ${esc(String(stat(b)).toUpperCase())}</span></div>${pt ? `<div style="font:700 17px 'Plus Jakarta Sans';color:#cfd6e0;margin-top:5px;">play to <span style="${mono}font-size:19px;font-weight:800;color:#fff;">${pt}</span></div>` : ""}</div>${bookLogo(bookN, 34)}<div style="text-align:right;"><div style="${mono}font-weight:800;font-size:26px;color:#5aa9ff;">${odds(b.odds)}</div>${exch && liq != null ? `<div style="${mono}font-size:12px;color:#3ddc97;font-weight:700;">$${Math.round(liq)}</div>` : ""}</div></div>
       ${isRecap ? (() => { const hit = b.result === "hit", miss = b.result === "miss", vd = b.result === "void", c = hit ? "#3ddc97" : miss ? "#f87171" : vd ? "#8d98a8" : "#fbbf24", o = b.discordOdds != null ? b.discordOdds : b.odds, win = hit ? _mPayout(o) : miss ? -1 : 0;
         return `${J}<div style="display:flex;align-items:center;gap:12px;padding:10px 16px;${BT}background:${c}14;"><span style="background:${c};color:#0f141c;border-radius:8px;padding:4px 12px;font:800 14px 'Plus Jakarta Sans';letter-spacing:.5px;">${hit ? "✅ HIT" : miss ? "❌ MISS" : vd ? "➖ VOID" : "⏳ OPEN"}</span>${b.actual != null && b.result !== "pending" ? `<span style="${mono}font-size:18px;font-weight:800;color:#fff;">${esc(String(b.actual))} <span style="font-size:12px;color:#8d98a8;font-weight:600;">${esc(String(stat(b)).toUpperCase())}</span></span>` : ""}<span style="flex:1;"></span>${hit || miss ? `<span style="${mono}font-size:16px;font-weight:800;color:${c};">${win >= 0 ? "+" : ""}${win.toFixed(2)}u</span>` : ""}</div>`; })() : ""}
       ${isRecap ? "" : books}${srcRow}</div>`;
@@ -29242,6 +29272,7 @@ async function _morningPostNickInner(hook) {
     const r = await fetch(hook + (hook.includes("?") ? "&" : "?") + "wait=true", { method: "POST", body: fd });
     if (!r.ok) { const t = await r.text().catch(() => ""); throw new Error(`Discord said ${r.status} ${t.slice(0, 120)}`); }
   } catch (e) { showToast("Nick post failed \u2014 " + (e && e.message || e)); return; }
+  try { await _mPostLinks(hook, picks); } catch (e) {}
   { const at = Date.now(); picks.forEach(b => { if (b.nickOdds == null) Object.assign(b, { nickOdds: b.odds, nickBook: b.book, nickAt: at }); }); saveMorningBets(); }   // the price Nick got: AVAIL compares live prices to this
   showToast(`Posted ${picks.length} pick${picks.length === 1 ? "" : "s"} to Nick's channel \u2713`);
 }
@@ -29294,6 +29325,7 @@ async function _mPostNickByGame(hook, picks) {
       const r = await fetch(hook + (hook.includes("?") ? "&" : "?") + "wait=true", { method: "POST", body: fd });
       if (!r.ok) { const t = await r.text().catch(() => ""); throw new Error(`Discord said ${r.status} ${t.slice(0, 120)}`); }
     } catch (e) { showToast(`${g}: Nick post failed \u2014 ` + (e && e.message || e)); continue; }
+    try { await _mPostLinks(hook, gp); } catch (e) {}
     { const at = Date.now(); gp.forEach(b => { if (b.nickOdds == null) Object.assign(b, { nickOdds: b.odds, nickBook: b.book, nickAt: at }); }); saveMorningBets(); }
     posted++; sentPicks += gp.length;
   }
@@ -29327,6 +29359,7 @@ async function _morningPostDiscordInner(hook) {
     const r = await fetch(hook + (hook.includes("?") ? "&" : "?") + "wait=true", { method: "POST", body: fd });
     if (!r.ok) { const t = await r.text().catch(() => ""); throw new Error(`Discord said ${r.status} ${t.slice(0, 120)}`); }
   } catch (e) { showToast("Discord post failed \u2014 " + (e && e.message || e)); return; }
+  try { await _mPostLinks(hook, picks); } catch (e) {}
   _mStampDiscord(picks); renderMorning();
   showToast(`Posted ${picks.length} pick${picks.length === 1 ? "" : "s"} to Discord \u2713`);
 }
@@ -29390,6 +29423,7 @@ async function morningRefreshPicks(picks) {
     b.liveMissing = false;
     if (sh.ownLive != null) b.odds = sh.ownLive;                 // FanDuel / Prop Builder / ... moved: the card shows what the book hangs now
     else if (sh.ownGone) b.liveMissing = true;                    // the book took the line down
+    if (sh.links && Object.keys(sh.links).length) b.links = sh.links;   // bet-slip deep links per book (the "Mobile | Desktop" lines under the picture)
     if (!(sh.liq || (sh.altBooks && sh.altBooks.length) || (sh.keyOff && sh.keyOff.length))) return;
     const depthOf = bk => (sh.liq && sh.liq.books && sh.liq.books[bk]) ? sh.liq.books[bk].liq : null;
     const pricedAll = (b.liveMissing ? [] : [{ book: b.book, odds: b.odds }]).concat((sh.altBooks || []).filter(a => a && a.odds != null && (a.line == null || Number(a.line) === Number(b.line))).map(a => ({ book: a.book, odds: a.odds })));
