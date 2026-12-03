@@ -27022,7 +27022,11 @@ function computeMorningEnsemble(ps) {
   }
   const order = { cleared: 0, price: 0.5, news: 1, proj: 2, worst: 3, qual: 4, coverage: 5, oppo: 6 };
   misses.sort((a, b) => order[a.gate] - order[b.gate]);
-  return { cleared, blocked, funnel, misses, gates: GATES, altLines };
+  // Prop Builder only: the pick's line is hung by Prop Builder and no other book of ours. Never auto-logged, never on a card on its own:
+  // it goes to the PROPBUILDER view, to be logged (and sent / tracked) by hand as an extra.
+  const pbOnly = [];
+  for (let i = cleared.length - 1; i >= 0; i--) if (_mPbOnly(cleared[i])) pbOnly.unshift(cleared.splice(i, 1)[0]);
+  return { cleared, blocked, funnel, misses, gates: GATES, altLines, pbOnly };
 }
 
 function _mLoggedKey(r) { return resolveNorm(r.player) + "|" + r.stat + "|" + (r.gameDateIso || r.gameDate); }
@@ -27087,6 +27091,13 @@ function morningPushAllToTracker() {
   if (n) { saveBets(); saveMorningBets(); try { renderTracker(); } catch (e) {} }
   showToast(n ? `Sent ${n} morning pick${n === 1 ? "" : "s"} to the main Tracker` : "Everything is already in the Tracker");
   renderMorning();
+}
+// Every book of ours with a price at the pick's line (CSV books + the sources' own prices). PB-only = Prop Builder is the only one.
+function _mPbOnly(r) {
+  if (MORNING_PROFILE !== "tipoff") return false;   // Tip Off rule only
+  const books = new Set();
+  (r.lineBooks || []).concat(r.sourcePrices || [], r.book ? [{ book: r.book }] : []).forEach(x => { const n = _mBookName(x && x.book); if (n && _mOurBook(n)) books.add(/props? ?builder/i.test(n) ? "Prop Builder" : n); });
+  return books.size === 1 && books.has("Prop Builder");
 }
 function _mLogRow(r) {
   if (_mAlreadyLogged(r) || _mRejected(r.player)) return false;
@@ -27816,7 +27827,7 @@ function renderMorning() {
   const el = document.getElementById("morning-tab");
   if (!el) return;
   pruneMorningPs();
-  const { cleared, blocked, funnel, misses, gates } = computeMorningEnsemble();
+  const { cleared, blocked, funnel, misses, gates, pbOnly } = computeMorningEnsemble();
   const statOk = s => morningStatFilter === "ALL" || s === morningStatFilter;
   const today = localYMD(new Date());
   const card = "background:linear-gradient(135deg,#0c0d10 0%,#0a0d12 50%,#0c0d10 100%);border:1px solid #1a1d22;border-radius:10px;padding:14px;margin-bottom:16px;";
@@ -27911,6 +27922,7 @@ function renderMorning() {
   const counts = Object.fromEntries(MORNING_SRC_KEYS.map(k => [k, (morningPs[k] || []).filter(p => statOk(p.stat)).length]));
   const viewBar = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
     ${btn(`ENSEMBLE (${cleared.filter(r => statOk(r.stat)).length})`, "morningSetView('ensemble')", morningView === "ensemble", "#c4b5fd")}
+    ${MORNING_PROFILE === "tipoff" ? btn(`PROPBUILDER (${(pbOnly || []).filter(r => statOk(r.stat)).length})`, "morningSetView('pb')", morningView === "pb", "#38bdf8") : ""}
     ${btn(`NEAR MISSES (${misses.filter(r => statOk(r.stat)).length})`, "morningSetView('misses')", morningView === "misses", "#fbbf24")}
     ${btn(`ALT LINES (${morningAltGroups(statOk).length})`, "morningSetView('lines')", morningView === "lines", "#f472b6")}
     ${btn(`SOLO (${morningSolo.filter(x => statOk(x.stat) && !MORNING_EXTRA_STATS.includes(x.stat)).length})`, "morningSetView('solo')", morningView === "solo", "#38bdf8")}
@@ -27922,21 +27934,22 @@ function renderMorning() {
   </div>`;
 
   let viewBody = "";
-  if (morningView === "ensemble") {
-    const rows = cleared.filter(r => statOk(r.stat) && _mNameHit(r.player) && !_mSkipped(r));
+  if (morningView === "ensemble" || morningView === "pb") {
+    const pbView = morningView === "pb", base = pbView ? (pbOnly || []) : cleared;   // PROPBUILDER: Prop Builder is the only book — logged by hand as an extra, never auto
+    const rows = base.filter(r => statOk(r.stat) && _mNameHit(r.player) && !_mSkipped(r));
     // held back by the news / lineup / Situation Room gate only: shown here, never auto-logged, LOG by hand if you still like it
-    const brows = (blocked || []).filter(r => statOk(r.stat) && _mNameHit(r.player) && !_mSkipped(r));
-    window._morningCleared = cleared;
+    const brows = pbView ? [] : (blocked || []).filter(r => statOk(r.stat) && _mNameHit(r.player) && !_mSkipped(r));
+    window._morningCleared = base;
     viewBody = (rows.length || brows.length) ? `<div style="display:flex;justify-content:flex-end;margin-bottom:6px;">${btn(_mLayout() === "table" ? "\u25a6 CARDS" : "\u2630 TABLE", "morningToggleLayout()", false)}${getNickWebhook() ? btn("➤ NICK", "morningPostNick()", true, "#00aaff") : ""}${MORNING_PROFILE === "tipoff" ? "" : btn("🖼 DISCORD", "morningPostDiscord()", !!getMorningWebhook(), "#5865f2")}${btn(getSalt() ? "✈ SALT" : "✈ SALT SETUP", "morningPostSalt()", !!getSalt(), "#2AABEE")}${getSalt() ? btn("⚙", "morningSetSalt()", false) : ""}${getSalt() ? btn(getAvail() ? "✈ AVAIL" : "✈ AVAIL SETUP", "morningPostAvail()", !!getAvail(), "#2AABEE") + (getAvail() ? btn("⚙", "morningSetAvail()", false) : "") : ""}${btn("LOG ALL TO MORNING", "morningLogAll()", true, "#c4b5fd")}</div>
       ${_mLayout() === "table" ? `      <div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;"><thead><tr>${["", "PLAYER", "BET", "BEST", "PLAY TO", "FAIR", "WORST", "SOURCES"].map(th).join("")}</tr></thead><tbody>
-      ${rows.concat(brows).map(r => { const i = cleared.indexOf(r), logged = _mAlreadyLogged(r), blk = !!r.newsWhy; return `<tr style="border-top:1px solid #1a1d22;${blk ? "background:#fb923c0d;" : ""}">
+      ${rows.concat(brows).map(r => { const i = base.indexOf(r), logged = _mAlreadyLogged(r), blk = !!r.newsWhy; return `<tr style="border-top:1px solid #1a1d22;${blk ? "background:#fb923c0d;" : ""}">
         ${td(`<span style="display:inline-flex;gap:6px;align-items:center;">${logged ? `<span style="font-size:11px;font-weight:800;color:#4ade80;">✓ LOGGED</span>${_mScanCtl(r, false)}` : blk ? sbtn("LOG", `morningLogBlocked('${_mEsc(resolveNorm(r.player))}','${r.stat}','${r.ou}','${r.line}','${r.gameDateIso || ""}')`, "#fb923c") + _mNewsBadge(r) + _mTeamCtxHtml(r) : sbtn("LOG", `morningTrackRow(${i})`, "#c4b5fd") + _mScanCtl(r, false, true)}${blk ? "" : `<button onclick="morningRemovePlay(${i})" title="Remove this play for today" style="background:transparent;border:1px solid #f8717166;color:#f87171;border-radius:5px;padding:2px 8px;font-size:12px;font-weight:800;cursor:pointer;">\u2715</button>`}</span>`)}
         ${td(_mPlayerCell(r.player, r.team))}${td(`<span style="font-weight:800;color:${r.ou === "over" ? "#4ade80" : "#f87171"};">${r.ou === "over" ? "O" : "U"} ${r.line}</span> <span style="color:#fff;font-weight:800;">${r.stat}</span>${r.altLine ? ` <span style="font-size:9px;font-weight:800;color:#f472b6;border:1px solid #f472b666;border-radius:4px;padding:0 3px;" title="Alt line: not the line most books hang, but every source is +EV here">ALT</span>` : ""}`)}
         ${td(_mBestHover(r), "color:#fff;font-weight:700;")}${td(morningPlayTo(r) || "—", "color:#fff;font-weight:700;")}${td(_mFmtOdds(r.fairOdds))}
         ${td(`${r.minEv >= 0 ? "+" : ""}${r.minEv.toFixed(1)}%`)}
         ${td(`<span data-tip="${r.sourcesAgreed.length}/${r.requiredQual} sources" style="display:inline-flex;gap:2px;align-items:center;">${_mSrcPillsMini(r)}</span>`)}
-      </tr>`; }).join("")}</tbody></table></div>` : _mPickCardsHtml(rows.concat(brows), cleared)}`
-      : `<div style="font-size:12px;color:#525a64;padding:8px 0;">Nothing has cleared yet. An ensemble pick needs all 4 sources (or 3 when the 4th has no row for that player), 3 at ${MORNING_QUAL_EV}%+ EV, the 4th not negative, every projection on the bet's side of the line, and a clean RW news check. Check NEAR MISSES for what's close.</div>`;
+      </tr>`; }).join("")}</tbody></table></div>` : _mPickCardsHtml(rows.concat(brows), base)}`
+      : (pbView ? `<div style="font-size:12px;color:#525a64;padding:8px 0;">No Prop Builder-only picks: every cleared pick has another book at its line.</div>` : `<div style="font-size:12px;color:#525a64;padding:8px 0;">Nothing has cleared yet. An ensemble pick needs all 4 sources (or 3 when the 4th has no row for that player), 3 at ${MORNING_QUAL_EV}%+ EV, the 4th not negative, every projection on the bet's side of the line, and a clean RW news check. Check NEAR MISSES for what's close.</div>`);
   } else if (morningView === "misses") {
     const GATE_SHORT = { oppo: "OPPOSITE SIDE", coverage: "COVERAGE", qual: "EV BAR", worst: "NEGATIVE", proj: "PROJ SIDE", news: "NEWS", cleared: "REJECTED" };
     const rows = misses.filter(r => statOk(r.stat) && _mNameHit(r.player)).slice(0, 150);
