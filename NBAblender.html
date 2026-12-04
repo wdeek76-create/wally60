@@ -2846,7 +2846,7 @@ function checkStorageHealth() {
 }
 
 // Order-book snapshots / book lists are only needed while a bet is open: graded bets are stored without them (the record, price, CLV and projections stay)
-const _BULKY_KEYS = new Set(["liq", "liqLevels", "liqBooks", "ooBooks", "keyOff", "altBooks", "sourcePrices", "lineBooks", "_cardHead", "hist", "links"]);
+const _BULKY_KEYS = new Set(["liq", "liqLevels", "liqBooks", "ooBooks", "keyOff", "altBooks", "sourcePrices", "lineBooks", "_cardHead", "hist", "links", "linkApps"]);
 function _slimGraded(k, v) { return (_BULKY_KEYS.has(k) && this && this.result && this.result !== "pending") ? undefined : v; }
 function saveBets() {
   const json = JSON.stringify(bets, _slimGraded);
@@ -5392,6 +5392,9 @@ async function ooRefreshBetsForPic(list) {
       const linkFor = r => ou === "over" ? r.over_link : r.under_link;
       b.links = {};
       mine.forEach(r => { const u = linkFor(r); if (!u || !r.label) return; b.links[Number(r.line) === Number(b.line) ? r.label : `${r.label}@${r.line}`] = { url: u, odds: priceFor(r, ou), line: r.line }; });
+      // the DraftKings line is shared by three apps (DraftKings / Courtside / Onyx): each keeps its own link, keyed by the raw sportsbook name
+      b.linkApps = {};
+      mine.forEach(r => { const u = linkFor(r); if (!u || r.label !== "DraftKings" || Number(r.line) !== Number(b.line)) return; const raw = String(r.bookmaker || "").toLowerCase(); const nm = /courtside/.test(raw) ? "Courtside" : /onyx/.test(raw) ? "Onyx" : /draftkings|^dk$/.test(raw) ? "DraftKings" : null; if (nm) b.linkApps[nm] = { url: u, odds: priceFor(r, ou), line: r.line }; });
       b.liq = _ooLiqSnapshot(mine, { player: b.player, ou, line: b.line, fair: b.fair });
       b.liq.refreshedAt = Date.now();
       refreshed++;
@@ -26396,24 +26399,32 @@ async function _lineupEnsureGames() {
 // or our redirector for a bare app scheme); Desktop = the book's web link. A book with neither is left out.
 // The books that get bet-slip links (Courtside / Onyx are DraftKings prices in the feed, so DraftKings covers them)
 const MORNING_LINK_BOOKS = new Set(["FanDuel", "Prop Builder", "Novig", "ProphetX", "Kalshi", "4CX", "DraftKings", "Bet105", "Pinnacle"]);
+// Where a book's home page is when the feed has no slip link for it (the text is still a link, to the book)
+const MORNING_FD_STATE = "ma";   // FanDuel desktop site: the state sub-domain, so the desktop link never asks which state
+const _MORNING_BOOK_HOME = { FanDuel: "https://sportsbook.fanduel.com", DraftKings: "https://sportsbook.draftkings.com", Courtside: "https://sportsbook.draftkings.com", Onyx: "https://sportsbook.draftkings.com", Novig: "https://novig.us", ProphetX: "https://prophetx.co", Kalshi: "https://kalshi.com", "4CX": "https://4cx.com", "Prop Builder": "https://propsbuilder.com", Bet105: "https://www.bet105.com", Pinnacle: "https://www.pinnacle.com" };
+// One link per book, the way the props screen does it: the first https link the feed gives (ios / android / desktop — an https universal link opens
+// the app on a phone and the site on a desktop); an app-only scheme goes through our redirector; nothing from the feed → the book's home page.
+function _mPickLink(dl, book) {
+  const isHttp = u => typeof u === "string" && /^https?:\/\//i.test(u) && !/[<>{}\s]/.test(u);
+  let u = null;
+  if (typeof dl === "string") u = isHttp(dl) ? dl : null;
+  else if (dl && typeof dl === "object") { u = [dl.ios, dl.android, dl.desktop].find(isHttp) || null; if (!u) { try { u = resolveShareLink({ ios: dl.ios, android: dl.android, desktop: null }, getOOBackend(), book); } catch (e) { u = null; } } }
+  if (!u || !isHttp(u)) u = _MORNING_BOOK_HOME[book] || null;
+  return u ? u.replace(/\|/g, "%7C") : null;
+}
 function _mLinksLines(b) {
-  const L = b.links || {}; const backend = getOOBackend(); const nm = bk => BOOK_CODE_NAMES[String(bk || "").trim().toUpperCase()] || bk;
+  const L = b.links || {}; const nm = bk => BOOK_CODE_NAMES[String(bk || "").trim().toUpperCase()] || bk;
   const order = typeof ALT_BOOKS_ORDER !== "undefined" ? ALT_BOOKS_ORDER : [];
-  const rows = Object.keys(L).filter(k => !k.includes("@")).map(k => ({ book: nm(k), odds: L[k].odds, url: L[k].url })).filter(x => MORNING_LINK_BOOKS.has(x.book) && x.odds != null && _mAltInRange(b, x.odds))
-    .sort((x, y) => y.odds - x.odds || order.indexOf(x.book) - order.indexOf(y.book));
-  const bad = u => !u || /[<>{}]/.test(u) || /\s/.test(u); const clean = u => u.replace(/\|/g, "%7C");   // a templated link (<STATE>) goes nowhere and breaks the parse; "|" must be encoded inside a masked link
-  const cells = [];
-  rows.forEach(x => {
-    const dl = x.url; let mobile = null, desktop = null;
-    if (typeof dl === "string") { mobile = /^https?:\/\//i.test(dl) ? dl : null; }
-    else if (dl && typeof dl === "object") { mobile = resolveShareLink({ ios: dl.ios, android: dl.android, desktop: null }, backend, x.book) || (dl.desktop && /^https?:\/\//i.test(dl.desktop) ? dl.desktop : null); desktop = dl.desktop && /^https?:\/\//i.test(dl.desktop) ? dl.desktop : null; }
-    if (bad(mobile)) mobile = null; if (bad(desktop)) desktop = null;
-    if (!mobile && !desktop) return;
-    const links = mobile && desktop && mobile !== desktop ? `[Mobile](<${clean(mobile)}>) | [Desktop](<${clean(desktop)}>)` : `[Bet Slip](<${clean(mobile || desktop)}>)`;
-    cells.push(`${_mFmtOdds(x.odds)} ${x.book} \u00b7 ${links}`);
-  });
-  if (!cells.length) return "";
-  return `**${displayPlayerName(b.player)} ${b.ou === "over" ? "o" : "u"}${b.line} ${String(b.stat || "").toUpperCase()}**\n${cells.join("\n")}`;
+  let rows = Object.keys(L).filter(k => !k.includes("@")).map(k => ({ book: nm(k), odds: L[k].odds, url: L[k].url })).filter(x => MORNING_LINK_BOOKS.has(x.book) && x.odds != null && _mAltInRange(b, x.odds));
+  // DraftKings is three apps: one line each for the ones that have this bet
+  const dk = rows.find(x => x.book === "DraftKings"), apps = b.linkApps || {};
+  if (dk) rows = rows.filter(x => x !== dk).concat(["DraftKings", "Courtside", "Onyx"].filter(n => apps[n] || n === "DraftKings").map(n => ({ book: n, odds: apps[n] ? apps[n].odds : dk.odds, url: apps[n] ? apps[n].url : dk.url })));
+  rows.sort((x, y) => y.odds - x.odds || order.indexOf(x.book) - order.indexOf(y.book));
+  // FanDuel: the phone link (plain sportsbook.fanduel.com, opens the app) is the line; a separate Desktop link on the state site so the desktop never asks which state
+  const fdDesk = u => typeof u === "string" ? u.replace(/^https:\/\/(?:[a-z]{2}\.)?sportsbook\.fanduel\.com/i, `https://${MORNING_FD_STATE}.sportsbook.fanduel.com`) : u;
+  const lines = rows.map(x => { const u = _mPickLink(x.url, x.book); const t = `${_mFmtOdds(x.odds)} ${x.book}`; if (!u) return t; const d = x.book === "FanDuel" && /sportsbook\.fanduel\.com/i.test(u) ? fdDesk(u) : null; return `[${t}](<${u}>)` + (d && d !== u ? `  \u00b7  [\ud83d\udda5 Desktop](<${d}>)` : ""); });
+  if (!lines.length) return "";
+  return `**${displayPlayerName(b.player)} ${b.ou === "over" ? "o" : "u"}${b.line} ${String(b.stat || "").toUpperCase()}**\n${lines.join("\n")}`;
 }
 // Posts the links for these picks as plain messages right after the picture (chunked under Discord's 2000-character limit). Quiet when there are none.
 async function _mPostLinks(hook, picks) {
@@ -29481,7 +29492,8 @@ async function morningRefreshPicks(picks) {
     b.liveMissing = false;
     if (sh.ownLive != null) b.odds = sh.ownLive;                 // FanDuel / Prop Builder / ... moved: the card shows what the book hangs now
     else if (sh.ownGone) b.liveMissing = true;                    // the book took the line down
-    if (sh.links && Object.keys(sh.links).length) b.links = sh.links;   // bet-slip deep links per book (the "Mobile | Desktop" lines under the picture)
+    if (sh.links && Object.keys(sh.links).length) b.links = sh.links;   // bet-slip deep links per book (the link lines under the picture)
+    b.linkApps = sh.linkApps || null;
     if (!(sh.liq || (sh.altBooks && sh.altBooks.length) || (sh.keyOff && sh.keyOff.length))) return;
     const depthOf = bk => (sh.liq && sh.liq.books && sh.liq.books[bk]) ? sh.liq.books[bk].liq : null;
     const pricedAll = (b.liveMissing ? [] : [{ book: b.book, odds: b.odds }]).concat((sh.altBooks || []).filter(a => a && a.odds != null && (a.line == null || Number(a.line) === Number(b.line))).map(a => ({ book: a.book, odds: a.odds })));
