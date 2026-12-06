@@ -27203,7 +27203,7 @@ async function morningScanPick(pn, stat, ou, line, date) {
   if (m._scanning) return; m._scanning = true; renderMorning();
   showToast(`Scanning ${displayPlayerName(m.player)} ${m.ou === "over" ? "o" : "u"}${m.line} ${m.stat}\u2026`);
   try { await morningRefreshPicks([m]); } catch (e) {}
-  delete m._scanning;
+  delete m._scanning; try { _mRepickHeadline(m); } catch (e) {}
   const ok = _mRealBook(m) && _mInRange(m, m.odds) && !m.liveMissing;
   m.scan = { at: Date.now(), ok, odds: m.odds, book: m.book, playTo: _mPlayToAm(m), why: m.liveMissing ? "line taken down" : !_mRealBook(m) ? "no price at our books" : !_mInRange(m, m.odds) ? "past the play-to" : "" };
   try { saveMorningBets(); } catch (e) {}
@@ -27233,6 +27233,7 @@ async function morningScanRow(pn, stat, ou, line, date) {
   showToast(`Scanning ${displayPlayerName(r.player)} ${ou === "over" ? "o" : "u"}${line} ${stat}\u2026`);
   const m = { ...r, gameDate: r.gameDateIso, altBooks: [] };
   try { await morningRefreshPicks([m]); } catch (e) {}
+  try { _mRepickHeadline(m); } catch (e) {}
   const ok = _mRealBook(m) && _mInRange(m, m.odds) && !m.liveMissing;
   _mScanOf[k] = { at: Date.now(), ok, odds: m.odds, book: m.book, playTo: _mPlayToAm(m), why: m.liveMissing ? "line taken down" : !_mRealBook(m) ? "no price at our books" : !_mInRange(m, m.odds) ? "past the play-to" : "" };
   showToast(ok ? `${displayPlayerName(r.player)}: in range \u2014 ${m.book} ${_mFmtOdds(m.odds)}${_mScanOf[k].playTo != null ? " (to " + _mFmtOdds(_mScanOf[k].playTo) + ")" : ""}` : `${displayPlayerName(r.player)}: OUT \u2014 ${_mScanOf[k].why}${m.odds != null ? " (" + (m.book || "") + " " + _mFmtOdds(m.odds) + ")" : ""}`);
@@ -29185,6 +29186,7 @@ async function morningPostAvail() {
   if (!picks.length) { showToast("Nothing sent to Nick today yet \u2014 send to Nick first"); return; }
   showToast("Rechecking live prices against what Nick got\u2026");
   try { await morningRefreshPicks(picks); } catch (e) { showToast("Live refresh failed \u2014 posting board prices"); }
+  picks.forEach(b => { try { _mRepickHeadline(b); } catch (e) {} });
   const text = morningAvailText(picks);
   if (!confirm(`Post what is still available (${picks.filter(b => _mRealBook(b) && _mInRange(b, b.odds) && !b.liveMissing).length} of ${picks.length}) to Telegram (${cfg.chat})?`)) { renderMorning(); return; }
   try {
@@ -29200,6 +29202,7 @@ async function morningCopyLive() {
   const picks = morningCardPicks(); if (!picks.length) { showToast("No ensemble picks today"); return; }
   showToast("Refreshing live prices\u2026");
   try { await morningRefreshPicks(picks); } catch (e) { showToast("Live refresh failed \u2014 copying board prices"); }
+  picks.forEach(b => { try { _mRepickHeadline(b); } catch (e) {} });
   const ok = b => _mRealBook(b) && _mInRange(b, b.odds) && !b.liveMissing;
   const live = picks.filter(ok), gone = picks.filter(b => !ok(b));
   if (!live.length) { showToast(`Nothing still in range (${gone.length} past the play-to or pulled)`); renderMorning(); return; }
@@ -29599,7 +29602,28 @@ function morningDropUnbooked(quiet) {
   if ((nM || nT) && !quiet) showToast(`Dropped ${nM} Morning pick${nM === 1 ? "" : "s"} and ${nT} Tracker bet${nT === 1 ? "" : "s"} with no real book`);
   return nM + nT;
 }
+// Before judging a pick, make its headline the best price IN RANGE among our books from every price we hold (its own book, the live alts, the board
+// alts): the own book moving past the play-to must not sink a pick that DraftKings / Novig / Pinnacle still hang at a playable price.
+function _mRepickHeadline(b) {
+  try {
+    const nm = bk => _mBookName(bk);
+    const liqOf = (bk, fb) => (b.liqBooks && b.liqBooks[bk] && b.liqBooks[bk].liq != null) ? b.liqBooks[bk].liq : fb;
+    const cands = [];
+    if (!b.liveMissing && b.book && b.odds != null) cands.push({ book: nm(b.book), odds: Number(b.odds), liq: liqOf(nm(b.book), null), own: true });
+    (b.altBooks || []).concat(b.sourcePrices || []).forEach(a => { if (!a || a.odds == null || (a.line != null && Number(a.line) !== Number(b.line))) return; cands.push({ book: nm(a.book), odds: Number(a.odds), liq: liqOf(nm(a.book), a.liq != null ? a.liq : null) }); });
+    const ok = x => x.book && !isNaN(x.odds) && _mOurBook(x.book) && (_mIsExchange(x.book) ? (x.liq != null && x.liq > 0) : _mHeadlineBook(x.book)) && _mInRange(b, x.odds) && (!_mStrictNick || _mStrictBook(x.book) || (_mIsExchange(x.book) && x.liq != null && x.liq >= MORNING_EXCH_MIN_LIQ));
+    const pool = cands.filter(ok); if (!pool.length) return false;
+    const rank = bk => { const k = MORNING_BOOK_PRIORITY.indexOf(String(bk).toUpperCase()); return k < 0 ? 99 : k; };
+    let best = pool[0]; pool.forEach(x => { if (x.odds > best.odds || (x.odds === best.odds && rank(x.book) < rank(best.book))) best = x; });
+    if (best.own) return true;
+    const was = (!b.liveMissing && b.book && b.odds != null) ? { book: b.book, odds: b.odds } : null;
+    b.book = best.book; b.odds = best.odds; b.liveMissing = false;
+    b.altBooks = (b.altBooks || []).filter(a => !(nm(a.book) === best.book && Number(a.odds) === best.odds)); if (was && !b.altBooks.some(a => nm(a.book) === nm(was.book) && Number(a.odds) === Number(was.odds))) b.altBooks.unshift({ book: was.book, odds: was.odds, liq: null });
+    return true;
+  } catch (e) { return false; }
+}
 function _mDropUnpriced(picks) {
+  picks.forEach(b => { try { _mRepickHeadline(b); } catch (e) {} });
   const unbooked = picks.filter(b => _mPlaceholderBook(b.book));
   if (unbooked.length) { const ids = new Set(unbooked.map(x => String(x.id))); morningDropUnbooked(true); picks = picks.filter(x => !ids.has(String(x.id))); try { renderMorning(); } catch (e) {} showToast(`Dropped ${unbooked.length} pick${unbooked.length === 1 ? "" : "s"} with no real book (log + Tracker): ${unbooked.slice(0, 4).map(x => displayPlayerName(x.player)).join(", ")}`); }
   const inRange = b => _mInRange(b, b.odds);   // the price we can actually get is still at the play-to or better
