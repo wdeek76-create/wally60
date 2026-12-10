@@ -27488,6 +27488,7 @@ function morningImportCsv(src, input) {
     renderMorning();
     { const inf = document.getElementById("morning-import-info"); if (inf) inf.textContent = msg + (logged ? ` · ${logged} logged` : ""); }
     if (logged) morningResolveUnbooked().then(() => morningCheckRange(true, window._mNewIds)).catch(() => {});
+    try { _mTipoffAutoSendSoon(); } catch (e) {}
   });
 }
 // ── LIVE PASTE CHECK ───────────────────────────────────────────────────────
@@ -28063,6 +28064,7 @@ function renderMorning() {
       <div style="font-size:13px;font-weight:800;color:#d4dae3;letter-spacing:1px;text-transform:uppercase;">Send <span style="color:#a8b0bb;font-weight:600;font-size:11px;text-transform:none;letter-spacing:0;">· every pick goes into the Tracker; records, grading and CLV live there</span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button onclick="morningToggleAutoGrade()" title="Grade everything automatically, every 10 min, once the games should be over" style="background:${autoGradeOn() ? "#22c55e22" : "transparent"};border:1px solid ${autoGradeOn() ? "#22c55e" : "#1a1d22"};color:${autoGradeOn() ? "#22c55e" : "#e6edf5"};border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;font-family:'Plus Jakarta Sans',sans-serif;">AUTO-GRADE: ${autoGradeOn() ? "ON" : "OFF"}</button>
+        ${MORNING_PROFILE === "tipoff" ? `<button onclick="tipoffToggleAutoSend()" title="A game goes to Nick + Salt by itself once every source has rows for it (news loaded, range checked). Once per game per day." style="background:${tipoffAutoSendOn() ? "#a78bfa22" : "transparent"};border:1px solid ${tipoffAutoSendOn() ? "#a78bfa" : "#1a1d22"};color:${tipoffAutoSendOn() ? "#a78bfa" : "#e6edf5"};border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;font-family:'Plus Jakarta Sans',sans-serif;">\u26a1 AUTO SEND: ${tipoffAutoSendOn() ? "ON" : "OFF"}${tipoffAutoSendOn() ? ` <span style="font-weight:600;color:#a8b0bb;">\u00b7 ${_mAutoSent().games.length} sent \u00b7 ${_mTipoffCompleteGames().length} complete</span>` : ""}</button>` : ""}
         <button id="morning-grade-btn" onclick="morningGradePending()" title="Grade every open pick, solo and extra line whose game is over \u2014 both models" style="background:#22c55e;border:none;color:#050507;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;font-family:'Plus Jakarta Sans',sans-serif;">GRADE PENDING</button>
         ${btn(_mChecking ? "CHECKING\u2026" : "\u21bb CHECK RANGE", "morningCheckRange()", false, "#7dd3fc")}
       </div>
@@ -29483,6 +29485,47 @@ async function _morningPostNickInner(hook) {
 // TIP OFF → Nick, by game: every pick not yet sent to Nick, grouped by its game, one card + one post per game (earliest tip first).
 // Picks already on a Nick post (nickOdds stamped) are never re-sent, so pasting the next confirmed lineup and hitting NICK only posts that game.
 // TIP OFF: the games in play (the GAMES row pick, else every game on the boards) that have NO pick logged today → "no plays" notices, once per game per channel per day.
+// ── TIP OFF AUTO SEND ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// With the toggle on, a game goes to Nick and Salt by itself the moment it is COMPLETE: every source has rows for it, today's RW news is in,
+// and the range check after the import has finished. Each game is sent once per day; a game with no picks gets the "checked: No props"
+// notices instead. The same price checks, same posts, same confirms (answered yes) as the two buttons.
+const TIPOFF_AUTOSEND_KEY = "nba_tipoff_autosend", TIPOFF_AUTOSENT_KEY = "nba_tipoff_autosent_v1";
+const tipoffAutoSendOn = () => { try { return localStorage.getItem(TIPOFF_AUTOSEND_KEY) === "1"; } catch (e) { return false; } };
+function tipoffToggleAutoSend() { try { localStorage.setItem(TIPOFF_AUTOSEND_KEY, tipoffAutoSendOn() ? "0" : "1"); } catch (e) {} showToast(tipoffAutoSendOn() ? "AUTO SEND on: a game goes to Nick + Salt once all sources are in" : "AUTO SEND off"); renderMorning(); if (tipoffAutoSendOn()) _mTipoffAutoSendSoon(); }
+function _mAutoSent() { try { const d = JSON.parse(localStorage.getItem(TIPOFF_AUTOSENT_KEY) || "null"); return d && d.day === localYMD(new Date()) ? d : { day: localYMD(new Date()), games: [] }; } catch (e) { return { day: localYMD(new Date()), games: [] }; } }
+function _mAutoSentMark(g) { const d = _mAutoSent(); if (!d.games.includes(g)) d.games.push(g); try { localStorage.setItem(TIPOFF_AUTOSENT_KEY, JSON.stringify(d)); } catch (e) {} }
+// games every source has rows for today
+function _mTipoffCompleteGames() {
+  const today = localYMD(new Date()); const per = {};
+  MORNING_SRC_KEYS.forEach(k => { const seen = new Set(); (morningPs[k] || []).forEach(p => { if (p.gameDateIso && p.gameDateIso !== today) return; const t = _mGameTeams(p.game); if (t.length === 2) seen.add(t.join(" @ ")); }); seen.forEach(g => { per[g] = (per[g] || 0) + 1; }); });
+  return Object.keys(per).filter(g => per[g] === MORNING_SRC_KEYS.length);
+}
+let _mAutoSendTimer = null, _mAutoSending = false;
+function _mTipoffAutoSendSoon() { if (MORNING_PROFILE !== "tipoff" || !tipoffAutoSendOn()) return; clearTimeout(_mAutoSendTimer); _mAutoSendTimer = setTimeout(() => { _mTipoffAutoSend().catch(e => console.warn("[auto send]", e)); }, 4000); }
+async function _mTipoffAutoSend() {
+  if (MORNING_PROFILE !== "tipoff" || !tipoffAutoSendOn() || _mAutoSending) return;
+  if (!morningNewsLoadedAt()) { showToast("AUTO SEND waiting: today's RW news is not loaded"); return; }
+  for (let i = 0; i < 40 && _mChecking; i++) await new Promise(r => setTimeout(r, 500));   // the range check after the import finishes first
+  const sent = _mAutoSent().games, sel = morningGamesSel.size ? [...morningGamesSel] : null;
+  const ready = _mTipoffCompleteGames().filter(g => !sent.includes(g) && (!sel || sel.includes(g)));
+  if (!ready.length) return;
+  _mAutoSending = true;
+  const hook = getNickWebhook(), salt = getSalt(); const was = new Set(morningGamesSel);
+  try {
+    for (const g of ready) {
+      morningGamesSel = new Set([g]);   // the two senders work off the game picker: one game at a time, so a half-loaded game never gets a "no props" notice
+      const picks = morningBets.filter(b => b.result === "pending" && b.gameDate === localYMD(new Date()) && _mGameSelOk(b));
+      showToast(`AUTO SEND \u2014 ${g}: ${picks.length} pick${picks.length === 1 ? "" : "s"}`);
+      const out = [];
+      if (hook) out.push(...await _remoteRun(() => morningPostNick()));
+      if (salt) out.push(...await _remoteRun(() => morningPostSalt()));
+      _mAutoSentMark(g);
+      console.info("[auto send]", g, out);
+      try { if (getRemote() && getRemote().on) await _remoteReply(`AUTO SEND \u2014 ${g} (${picks.length} pick${picks.length === 1 ? "" : "s"}):\n` + (out.join("\n") || "done")); } catch (e) {}
+    }
+  } finally { morningGamesSel = was; _mAutoSending = false; try { localStorage.setItem("nba_tipoff_games_sel_v1", JSON.stringify([...morningGamesSel])); } catch (e) {} renderMorning(); }
+  showToast(`AUTO SEND done: ${ready.join(", ")}`);
+}
 function _mTipoffNoPlayGames(channel) {
   if (MORNING_PROFILE !== "tipoff") return [];
   const gt = g => _mGameTeams(g); const d = localYMD(new Date());
