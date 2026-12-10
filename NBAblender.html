@@ -27033,7 +27033,7 @@ function computeMorningEnsemble(ps) {
       odds: parseInt(best.odds, 10), book: best.book, ev: Number(best.ev), minEv, proj: pv.length ? pv.reduce((a, b) => a + b, 0) / pv.length : null,
       anchorEv: Number(anchor.prop.ev), fairProb, fairOdds: fairProb != null ? probToAmerican(fairProb) : null, sourceProjs, sourceEvs, sourceFairs,
       altLine: entry.sources.some(x => x.prop.isMain === false),
-      lineBooks: (() => { const by = {}; entry.sources.forEach(({ prop }) => (Array.isArray(prop.csvBooks) && prop.csvBooks.length ? prop.csvBooks : [{ book: prop.book, odds: prop.odds }]).forEach(x => { const o = parseInt(x.odds, 10); if (!x.book || isNaN(o)) return; if (by[x.book] == null || o > by[x.book]) by[x.book] = o; })); return Object.entries(by).map(([book, odds]) => ({ book, odds })); })(),
+      lineBooks: (() => { const by = {}, lq = {}; entry.sources.forEach(({ prop }) => (Array.isArray(prop.csvBooks) && prop.csvBooks.length ? prop.csvBooks : [{ book: prop.book, odds: prop.odds, liq: prop.liq }]).forEach(x => { const o = parseInt(x.odds, 10); if (!x.book || isNaN(o)) return; if (by[x.book] == null || o > by[x.book]) { by[x.book] = o; if (x.liq != null) lq[x.book] = x.liq; } })); return Object.entries(by).map(([book, odds]) => ({ book, odds, liq: lq[book] != null ? lq[book] : null })); })(),
     });
   });
   { // the same player / market / side can clear on more than one line (CSV uploads carry alt lines): keep one, the main line when it clears, else the best alt
@@ -27212,6 +27212,30 @@ function _mTeamCtxHtml(r) {
 }
 // Books of ours (outside the tracking four) that still hang the pick in range: shown on an out-of-range scan so you can decide to log anyway
 function _mInRangeElsewhere(b, n) { try { const nm = bk => _mBookName(bk); const seen = new Set(); return (b.altBooks || []).concat(b.sourcePrices || []).filter(a => a && a.odds != null && (a.line == null || Number(a.line) === Number(b.line)) && _mOurBook(nm(a.book)) && !_mStrictBook(nm(a.book)) && _mInRange(b, Number(a.odds))).map(a => `${nm(a.book)} ${_mFmtOdds(a.odds)}`).filter(v => { if (seen.has(v)) return false; seen.add(v); return true; }).slice(0, n || 4).join(", "); } catch (e) { return ""; } }
+// BOOKS in the ensemble box: every book of ours hanging the line in range (within the alt allowance) with its edge vs the pick's fair; an
+// exchange shows the size at that price and, once a SCAN has pulled the order book, the depth you can bet before the price passes the play-to.
+// Live prices / depth from a SCAN are kept per pick for the day (the ensemble rows are rebuilt on every render).
+const _mLiveOf = {};
+const _mBookShort = n => ({ FanDuel: "FD", "Prop Builder": "PB", Pinnacle: "PIN", Bet105: "B105", DraftKings: "DK\u00b7CS\u00b7ONYX", Novig: "NOVIG", ProphetX: "PX", Kalshi: "KALSHI", "4CX": "4CX", Fliff: "FLIFF", Kambi: "KAMBI", Bookmaker: "BKMKR", Caesars: "CZR", "Hard Rock": "HR", BetMGM: "MGM", bet365: "365", Fanatics: "FAN", theScore: "SCORE" })[n] || String(n || "").toUpperCase().slice(0, 6);
+function _mDepthTo(r, bk, live) {
+  try { const lb = (live && live.liqBooks) || r.liqBooks, ll = (live && live.liqLevels) || r.liqLevels; const meta = lb && lb[bk], lv = meta && ll && ll[meta.book]; if (!lv || !lv.length || r.fairProb == null) return null;
+    const thr = (1 + MORNING_QUAL_EV / 100) / r.fairProb, ok = lv.filter(l => oddsToDecimal(l.price) >= thr); return ok.length ? { total: ok.reduce((a, l) => a + l.size, 0), worst: ok[ok.length - 1].price, n: ok.length } : null; } catch (e) { return null; }
+}
+function _mBooksCell(r) {
+  const nm = bk => _mBookName(bk), key = [resolveNorm(r.player || ""), String(r.stat || "").toUpperCase(), r.ou, Number(r.line), r.gameDateIso || r.gameDate || ""].join("|"), live = _mLiveOf[key];
+  const fair = r.fairOdds, by = {};
+  const add = (book, odds, liq) => { const n = nm(book), o = Number(odds); if (!n || isNaN(o) || !_mOurBook(n)) return; if (!by[n] || o > by[n].odds) by[n] = { book: n, odds: o, liq: liq != null ? liq : (by[n] ? by[n].liq : null) }; else if (liq != null && by[n].liq == null) by[n].liq = liq; };
+  (r.lineBooks || []).forEach(x => add(x.book, x.odds, x.liq != null ? x.liq : null));
+  (r.sourcePrices || []).forEach(x => add(x.book, x.odds, x.liq));
+  ((live && live.altBooks) || r.altBooks || []).forEach(x => { if (x.line == null || Number(x.line) === Number(r.line)) add(x.book, x.odds, x.liq); });
+  if (live && live.book && live.odds != null) add(live.book, live.odds, null);
+  const lb = (live && live.liqBooks) || r.liqBooks; if (lb) Object.keys(lb).forEach(k => { if (by[k] && lb[k].liq != null) by[k].liq = lb[k].liq; });
+  const list = Object.values(by).filter(x => _mAltInRange(r, x.odds)).sort((a, b) => b.odds - a.odds);
+  if (!list.length) return `<span style="color:#525a64;font-size:10px;">\u2014</span>`;
+  const ev = o => { try { const e = fair != null ? calcEdge(o, fair) : null; return e == null || isNaN(e) ? null : Number(e); } catch (e) { return null; } };
+  return `<span style="display:inline-flex;gap:3px;flex-wrap:wrap;align-items:center;max-width:560px;">${list.map(x => { const e = ev(x.odds), c = e == null ? "#a8b0bb" : e >= MORNING_QUAL_EV ? "#4ade80" : e >= 0 ? "#fbbf24" : "#f87171", ex = _mIsExchange(x.book), dt = ex ? _mDepthTo(r, x.book, live) : null;
+    return `<span data-tip="${_mEsc(x.book)}: ${_mFmtOdds(x.odds)}${e != null ? " \u00b7 " + (e >= 0 ? "+" : "") + e.toFixed(1) + "% vs fair " + _mFmtOdds(fair) : ""}${ex && x.liq != null ? " \u00b7 $" + Math.round(x.liq) + " at this price" : ""}${dt ? " \u00b7 $" + Math.round(dt.total) + " down to " + _mFmtOdds(dt.worst) + " (play-to)" : ex && !dt ? " \u00b7 SCAN for depth to the play-to" : ""}" style="font-family:'JetBrains Mono','Menlo',monospace;font-size:9px;padding:0 5px;border-radius:5px;border:1px solid ${ex ? "#2dd4bf55" : "#2a303a"};background:${ex ? "#2dd4bf0d" : "#0a0b0e"};white-space:nowrap;cursor:help;"><b style="color:${ex ? "#5eead4" : "#d4dae3"};">${_mBookShort(x.book)}</b> <span style="color:#fff;">${_mFmtOdds(x.odds)}</span>${e != null ? ` <b style="color:${c};">${e >= 0 ? "+" : ""}${e.toFixed(1)}</b>` : ""}${ex && x.liq != null ? ` <span style="color:#3ddc97;">$${Math.round(x.liq)}</span>` : ""}${dt ? ` <span style="color:#22c55e;font-weight:700;">\u2192$${Math.round(dt.total)}</span>` : ""}</span>`; }).join("")}</span>`;
+}
 // SCAN one logged pick: live price at our books + exchange depth, then in range (at the play-to or better) or not. Never drops anything; the result sits on the row.
 async function morningScanPick(pn, stat, ou, line, date) {
   const m = morningBets.find(b => b.result === "pending" && resolveNorm(b.player || "") === pn && String(b.stat || "").toUpperCase() === String(stat).toUpperCase() && b.ou === ou && Number(b.line) === Number(line) && (!date || String(b.gameDate || "") === String(date)));
@@ -27221,6 +27245,7 @@ async function morningScanPick(pn, stat, ou, line, date) {
   try { await morningRefreshPicks([m]); } catch (e) {}
   delete m._scanning; const wasStrict = _mStrictNick; if (MORNING_PROFILE === "tipoff") _mStrictNick = true;   // Tip Off: the tracking books only, like the send
   try { _mRepickHeadline(m); } catch (e) {}
+  try { _mLiveOf[[resolveNorm(m.player || ""), String(m.stat || "").toUpperCase(), m.ou, Number(m.line), m.gameDate || ""].join("|")] = { at: Date.now(), book: m.book, odds: m.odds, altBooks: m.altBooks || [], liqBooks: m.liqBooks || null, liqLevels: m.liqLevels || null }; } catch (e) {}
   const ok = _mRealBook(m) && _mInRange(m, m.odds) && !m.liveMissing && (!_mStrictNick || _mStrictOk(m));
   const elsewhereS = (b => { const nm = bk => _mBookName(bk); return (b.altBooks || []).concat(b.sourcePrices || []).filter(a => a && a.odds != null && (a.line == null || Number(a.line) === Number(b.line)) && _mOurBook(nm(a.book)) && !_mStrictBook(nm(a.book)) && _mInRange(b, Number(a.odds))).map(a => `${nm(a.book)} ${_mFmtOdds(a.odds)}`).slice(0, 3).join(", "); })(m);
   m.scan = { at: Date.now(), ok, odds: m.odds, book: m.book, playTo: _mPlayToAm(m), elsewhere: elsewhereS, why: m.liveMissing ? "line taken down" : !_mRealBook(m) ? "no price at our books" : (_mStrictNick && (!_mInRange(m, m.odds) || !_mStrictOk(m))) ? `not available at the tracking books (FD / PB / PIN / Bet105)${elsewhereS ? " \u2014 in range at " + elsewhereS : ""}` : !_mInRange(m, m.odds) ? "past the play-to" : "" };
@@ -27254,6 +27279,7 @@ async function morningScanRow(pn, stat, ou, line, date) {
   try { await morningRefreshPicks([m]); } catch (e) {}
   const wasStrict = _mStrictNick; if (MORNING_PROFILE === "tipoff") _mStrictNick = true;
   try { _mRepickHeadline(m); } catch (e) {}
+  try { _mLiveOf[k] = { at: Date.now(), book: m.book, odds: m.odds, altBooks: m.altBooks || [], liqBooks: m.liqBooks || null, liqLevels: m.liqLevels || null }; } catch (e) {}
   const ok = _mRealBook(m) && _mInRange(m, m.odds) && !m.liveMissing && (!_mStrictNick || _mStrictOk(m));
   const elseR = _mInRangeElsewhere(m, 3);
   _mScanOf[k] = { at: Date.now(), ok, odds: m.odds, book: m.book, playTo: _mPlayToAm(m), elsewhere: elseR, why: m.liveMissing ? "line taken down" : !_mRealBook(m) ? "no price at our books" : (_mStrictNick && (!_mInRange(m, m.odds) || !_mStrictOk(m))) ? `not available at the tracking books (FD / PB / PIN / Bet105)${elseR ? " \u2014 in range at " + elseR : ""}` : !_mInRange(m, m.odds) ? `past the play-to${elseR ? " \u2014 in range at " + elseR : ""}` : "" };
@@ -27445,12 +27471,15 @@ function parsePropShopCsv(text) {
     const main = Object.keys(byLine).sort((a, b) => byLine[b].length - byLine[a].length || Number(a) - Number(b))[0];
     // every line the export carries becomes its own row (alt lines included), so the ensemble can clear an alt line all sources like
     Object.keys(byLine).forEach(ln => {
-    const at = byLine[ln], best = at.reduce((a, x) => x.odds > a.odds ? x : a, at[0]), r = best.r;
+    // the row's own price is the best REAL book's (FanDuel / Prop Builder / Pinnacle / DK …): an exchange at the top with no size known would fail the
+    // price gate on its own and sink a pick FanDuel hangs in range. Exchanges stay in csvBooks and the live refresh promotes one that has the depth.
+    const at = byLine[ln], real = at.filter(x => !_mIsExchange(_psCsvBook(x.r.Book))), best = (real.length ? real : at).reduce((a, x) => x.odds > a.odds ? x : a, (real.length ? real : at)[0]), r = best.r;
+    const lim = Number(String(r.Limit != null ? r.Limit : (r.limit != null ? r.limit : "")).replace(/[$,]/g, ""));
     const t = Date.parse(`${r.Date}T${r.Start || "00:00:00"}Z`), d = isNaN(t) ? null : new Date(t);
     const away = _matchupKey(r.away_team) || "", home = _matchupKey(r.home_team) || "";
     const row = { player: String(r.Player).trim(), team: String(r.Team || "").trim(), game: away && home ? `${away} @ ${home}` : "", gameTime: d ? d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : "",
-      gameDateIso: d ? localYMD(d) : String(r.Date || ""), ou: best.ou, line: best.line, odds: best.odds, book: _psCsvBook(r.Book), liq: null, ev: best.ev, proj: Number(r.Proj) || null, minutes: null, simFair: null,
-      csvBooks: at.map(x => ({ book: _psCsvBook(x.r.Book), odds: x.odds, ev: x.ev })).filter(x => _mOurBook(x.book)), isMain: String(ln) === String(main) };
+      gameDateIso: d ? localYMD(d) : String(r.Date || ""), ou: best.ou, line: best.line, odds: best.odds, book: _psCsvBook(r.Book), liq: lim > 0 ? lim : null, ev: best.ev, proj: Number(r.Proj) || null, minutes: null, simFair: null,
+      csvBooks: at.map(x => { const l = Number(String(x.r.Limit != null ? x.r.Limit : (x.r.limit != null ? x.r.limit : "")).replace(/[$,]/g, "")); return { book: _psCsvBook(x.r.Book), odds: x.odds, ev: x.ev, liq: l > 0 ? l : null }; }).filter(x => _mOurBook(x.book)), isMain: String(ln) === String(main) };
     (out[best.stat] = out[best.stat] || []).push(row);
     });
   });
@@ -27613,7 +27642,7 @@ function _mPickCardsHtml(list, cleared) {
       <div style="display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid #1a1d22;">${tableHeadshotHtml(r.player, 44)}<div style="flex:1;min-width:0;"><div style="font-size:17px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(displayPlayerName(r.player))}</div>${r.expMin != null ? `<div style="font-size:11px;color:#a8b0bb;">${Math.round(r.expMin)} min projected</div>` : ""}</div>${anchor}${evPill}${_mAlsoPill(r, true)}</div>
       <div style="display:flex;align-items:center;gap:8px;padding:9px 16px;border-bottom:1px solid #1a1d22;font-size:14px;">${game}<span style="flex:1;"></span><span style="font-size:12px;color:#a8b0bb;font-family:'JetBrains Mono',monospace;">${esc(timeOf(r))}</span><span style="font-size:11px;color:#7dd3fc;font-weight:800;">${r.sourcesAgreed ? r.sourcesAgreed.length + "/" + r.requiredQual : ""}</span></div>
       <div style="display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid #1a1d22;"><div style="flex:1;font-size:20px;font-weight:800;color:${r.ou === "over" ? "#4ade80" : "#f87171"};">${_mB2bUnderPill(r)}${side} ${r.line} <span style="color:#a8b0bb;font-weight:600;font-size:16px;">\u00b7 ${esc(String(stat(r)))}</span>${r.altLine ? ` <span style="font-size:10px;font-weight:800;color:#f472b6;border:1px solid #f472b666;border-radius:4px;padding:0 4px;vertical-align:middle;">ALT</span>` : ""}</div>${bookLogo(r.book)}<span style="font-size:20px;font-weight:800;color:#7dd3fc;font-family:'JetBrains Mono',monospace;">${fo(r.odds)}</span>${action}${remove}</div>
-      <div style="display:flex;align-items:center;gap:10px;padding:8px 16px;font-size:11px;color:#a8b0bb;flex-wrap:wrap;"><span style="color:#7dd3fc;font-weight:800;letter-spacing:.5px;">${MORNING_PROFILE === "tipoff" ? "TIP OFF" : "MORNING"}</span><span>play to <b style="color:#fff;">${morningPlayTo(r) || "\u2014"}</b></span><span>fair <b style="color:#fff;">${fo(r.fairOdds)}</b></span>${r.minEv != null ? `<span>worst <b style="color:${r.minEv >= 0 ? "#4ade80" : "#f87171"};">${r.minEv >= 0 ? "+" : ""}${Number(r.minEv).toFixed(1)}%</b></span>` : ""}<span style="flex:1;"></span><span style="display:inline-flex;gap:4px;flex-wrap:wrap;">${_mSrcPills(r.sourceProjs, r.sourceEvs, r.missingSrc, r.missingProj)}</span></div>
+      <div style="display:flex;align-items:center;gap:10px;padding:8px 16px;font-size:11px;color:#a8b0bb;flex-wrap:wrap;"><span style="color:#7dd3fc;font-weight:800;letter-spacing:.5px;">${MORNING_PROFILE === "tipoff" ? "TIP OFF" : "MORNING"}</span><span>play to <b style="color:#fff;">${morningPlayTo(r) || "\u2014"}</b></span><span>fair <b style="color:#fff;">${fo(r.fairOdds)}</b></span>${r.minEv != null ? `<span>worst <b style="color:${r.minEv >= 0 ? "#4ade80" : "#f87171"};">${r.minEv >= 0 ? "+" : ""}${Number(r.minEv).toFixed(1)}%</b></span>` : ""}<span style="flex:1;"></span><span style="display:inline-flex;gap:4px;flex-wrap:wrap;">${_mSrcPills(r.sourceProjs, r.sourceEvs, r.missingSrc, r.missingProj)}</span></div><div style="display:flex;align-items:center;gap:8px;padding:6px 16px 8px;flex-wrap:wrap;"><span style="font-size:9px;font-weight:800;letter-spacing:.6px;color:#8b93a0;">BOOKS</span>${_mBooksCell(r)}</div>
       ${blockRow}</div>`;
   }).join("");
   return `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(560px,1fr));gap:12px;">${cards}</div>`;
@@ -28016,11 +28045,11 @@ function renderMorning() {
     const brows = pbView ? [] : (blocked || []).filter(r => statOk(r.stat) && _mNameHit(r.player) && !_mSkipped(r));
     window._morningCleared = base;
     viewBody = (rows.length || brows.length) ? `${pbView ? "" : _mB2bUnderBanner(rows.concat(brows))}<div style="display:flex;justify-content:flex-end;margin-bottom:6px;">${btn(_mLayout() === "table" ? "\u25a6 CARDS" : "\u2630 TABLE", "morningToggleLayout()", false)}${getNickWebhook() ? btn("➤ NICK", "morningPostNick()", true, "#00aaff") : ""}${MORNING_PROFILE === "tipoff" ? "" : btn("🖼 DISCORD", "morningPostDiscord()", !!getMorningWebhook(), "#5865f2")}${btn(getSalt() ? "✈ SALT" : "✈ SALT SETUP", "morningPostSalt()", !!getSalt(), "#2AABEE")}${getSalt() ? btn("⚙", "morningSetSalt()", false) : ""}${getSalt() ? btn(getAvail() ? "✈ AVAIL" : "✈ AVAIL SETUP", "morningPostAvail()", !!getAvail(), "#2AABEE") + (getAvail() ? btn("⚙", "morningSetAvail()", false) : "") : ""}${btn("LOG ALL TO MORNING", "morningLogAll()", true, "#c4b5fd")}</div>
-      ${_mLayout() === "table" ? `      <div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;"><thead><tr>${["", "PLAYER", "BET", "BEST", "PLAY TO", "FAIR", "WORST", "SOURCES"].map(th).join("")}</tr></thead><tbody>
+      ${_mLayout() === "table" ? `      <div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;"><thead><tr>${["", "PLAYER", "BET", "BEST", "BOOKS IN RANGE", "PLAY TO", "FAIR", "WORST", "SOURCES"].map(th).join("")}</tr></thead><tbody>
       ${rows.concat(brows).map(r => { const i = base.indexOf(r), logged = _mAlreadyLogged(r), blk = !!r.newsWhy; return `<tr style="border-top:1px solid #1a1d22;${blk ? "background:#fb923c0d;" : ""}">
         ${td(`<span style="display:inline-flex;gap:6px;align-items:center;">${logged ? `<span style="font-size:11px;font-weight:800;color:#4ade80;">✓ LOGGED</span>${_mScanCtl(r, false)}` : blk ? sbtn("LOG", `morningLogBlocked('${_mEsc(resolveNorm(r.player))}','${r.stat}','${r.ou}','${r.line}','${r.gameDateIso || ""}')`, "#fb923c") + _mNewsBadge(r) + _mTeamCtxHtml(r) : sbtn("LOG", `morningTrackRow(${i})`, "#c4b5fd") + _mScanCtl(r, false, true)}${blk ? "" : `<button onclick="morningRemovePlay(${i})" title="Remove this play for today" style="background:transparent;border:1px solid #f8717166;color:#f87171;border-radius:5px;padding:2px 8px;font-size:12px;font-weight:800;cursor:pointer;">\u2715</button>`}</span>`)}
         ${td(_mPlayerCell(r.player, r.team))}${td(`${_mB2bUnderPill(r)}<span style="font-weight:800;color:${r.ou === "over" ? "#4ade80" : "#f87171"};">${r.ou === "over" ? "O" : "U"} ${r.line}</span> <span style="color:#fff;font-weight:800;">${r.stat}</span>${r.altLine ? ` <span style="font-size:9px;font-weight:800;color:#f472b6;border:1px solid #f472b666;border-radius:4px;padding:0 3px;" title="Alt line: not the line most books hang, but every source is +EV here">ALT</span>` : ""}`)}
-        ${td(_mBestHover(r), "color:#fff;font-weight:700;")}${td(morningPlayTo(r) || "—", "color:#fff;font-weight:700;")}${td(_mFmtOdds(r.fairOdds))}
+        ${td(_mBestHover(r), "color:#fff;font-weight:700;")}${td(_mBooksCell(r), "white-space:normal;")}${td(morningPlayTo(r) || "—", "color:#fff;font-weight:700;")}${td(_mFmtOdds(r.fairOdds))}
         ${td(`${r.minEv >= 0 ? "+" : ""}${r.minEv.toFixed(1)}%`)}
         ${td(`<span data-tip="${r.sourcesAgreed.length}/${r.requiredQual} sources" style="display:inline-flex;gap:2px;align-items:center;">${_mSrcPillsMini(r)}</span>`)}
       </tr>`; }).join("")}</tbody></table></div>` : _mPickCardsHtml(rows.concat(brows), base)}`
