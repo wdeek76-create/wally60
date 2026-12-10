@@ -27726,6 +27726,7 @@ async function morningGradePending(auto) {
   let soloGraded = 0;
   try { soloGraded = await morningGradeSolo(); } catch (e) { console.warn("[MORNING solo] grade failed", e); }
   try { soloGraded += await morningGradeShadow(); } catch (e) { console.warn("[MORNING extra] grade failed", e); }
+  try { await _mGradeParkedProfiles(auto); } catch (e) { console.warn("[grade parked]", e); }
   if (btn) { btn.disabled = false; btn.textContent = "GRADE PENDING"; }
   // everything graded (picks + solo lines): lineups and RG ratings are no longer needed today
   let cleared = false;
@@ -28727,17 +28728,45 @@ function _mGameOver(b) {
   const h = new Date().getHours(); return h >= 23 || h < 6;
 }
 let _autoGrading = false;
+// The model that is NOT on screen gets graded too: its bets, solo lines and extra markets are read from storage, graded, written back, and the
+// Tracker twins of its bets take the result. Without this the parked model (usually Morning while you work Tip Off) sat ungraded all day.
+async function _mGradeParkedProfiles(auto) {
+  if (!_big.ready) return 0;
+  const today = localYMD(new Date()); const cut = new Date(); cut.setDate(cut.getDate() - 2); const stale = localYMD(cut);
+  let total = 0;
+  for (const pr of Object.values(MORNING_PROFILES)) {
+    if (pr.tag === MORNING_TAG) continue;
+    const st = _mProfState[pr.tag] || null;
+    const load = (k, fallback) => { try { return (st && st[fallback]) || JSON.parse(localStorage.getItem(k) || "[]") || []; } catch (e) { return []; } };
+    const pbets = load(pr.keys.bets, "morningBets"), psolo = load(pr.keys.solo, "morningSolo"), pshadow = load(pr.keys.shadow, "morningShadow");
+    let gB = 0, gS = 0, gX = 0;
+    for (const b of pbets.filter(x => x && x.result === "pending" && _mGameOver(x))) { try { const r = await gradeBet(b); if (r.ok) { b.result = r.result; b.actual = r.total != null ? r.total : null; if (r.actualMin != null) b.actualMin = r.actualMin; b.gradedAt = Date.now(); gB++; } } catch (e) {} }
+    for (const x of psolo.filter(y => y && y.result === "pending" && y.gameDate <= today && _mGameOver({ gameDate: y.gameDate }))) { try { const r = await gradeBet(x); if (r.ok) { x.result = r.result; x.actual = r.total != null ? r.total : null; gS++; } else if (x.gameDate < stale) { x.result = "void"; x.voidWhy = "no box-score line (DNP / not matched) two days on"; gS++; } } catch (e) {} }
+    for (const x of pshadow.filter(y => y && y.result === "pending" && y.gameDate <= today && _mGameOver({ gameDate: y.gameDate }))) { try { const r = await gradeBet(x); if (r.ok) { x.result = r.result; x.actual = r.total != null ? r.total : null; gX++; } else if (x.gameDate < stale) { x.result = "void"; gX++; } } catch (e) {} }
+    if (gB) { try { localStorage.setItem(pr.keys.bets, JSON.stringify(pbets, _slimGraded)); if (st) st.morningBets = pbets; } catch (e) {}
+      // the Tracker copies of this model's bets take the result
+      let dirty = false; pbets.filter(b => b.result !== "pending").forEach(m => { const tb = bets.find(x => x && x.source === pr.tag && x.result === "pending" && (String(x.morningId) === String(m.id) || String(x.id) === String(m.trackerId))); if (tb) { tb.result = m.result; if (m.actual != null) tb.actual = m.actual; if (m.actualMin != null) tb.actualMin = m.actualMin; tb.gradedAt = m.gradedAt || Date.now(); dirty = true; } }); if (dirty) { try { saveBets(); } catch (e) {} } }
+    if (gS) { try { localStorage.setItem(pr.keys.solo, JSON.stringify(psolo, (k, v) => (k === "game" || k === "at" || v === null) ? undefined : v)); if (st) st.morningSolo = psolo; } catch (e) {} }
+    if (gX) { try { localStorage.setItem(pr.keys.shadow, JSON.stringify(pshadow)); if (st) st.morningShadow = pshadow; } catch (e) {} }
+    total += gB + gS + gX;
+    if ((gB || gS || gX) && !auto) showToast(`${pr.nice}: graded ${gB} pick${gB === 1 ? "" : "s"}${gS ? ` + ${gS} solo` : ""}${gX ? ` + ${gX} extra` : ""}`);
+  }
+  if (total && currentTab === "tracker") try { renderTracker(); } catch (e) {}
+  return total;
+}
 async function autoGradeTick() {
   if (!autoGradeOn() || _autoGrading || gradingInProgress || document.hidden) return;
   const trk = bets.filter(b => b && b.result === "pending" && _mGameOver(b)).length;
   const mor = morningBets.filter(b => b.result === "pending" && _mGameOver(b)).length + morningSolo.filter(x => x.result === "pending" && _mGameOver({ gameDate: x.gameDate })).length;
   const solo = tabsSolo.filter(x => x.result === "pending" && _mGameOver(x)).length;
-  if (!trk && !mor && !solo) return;
+  let parked = 0; try { for (const pr of Object.values(MORNING_PROFILES)) { if (pr.tag === MORNING_TAG) continue; const st = _mProfState[pr.tag]; const L = k => { try { return JSON.parse(localStorage.getItem(k) || "[]") || []; } catch (e) { return []; } }; parked += ((st && st.morningBets) || L(pr.keys.bets)).filter(b => b && b.result === "pending" && _mGameOver(b)).length + ((st && st.morningSolo) || L(pr.keys.solo)).filter(x => x && x.result === "pending" && _mGameOver({ gameDate: x.gameDate })).length; } } catch (e) {}
+  if (!trk && !mor && !solo && !parked) return;
   _autoGrading = true;
   try {
     if (trk) await gradeAllPending(undefined, true);
     if (mor) await morningGradePending(true);
     if (solo) await tabsSoloGrade(true);
+    try { await _mGradeParkedProfiles(true); } catch (e) { console.warn("[auto-grade parked]", e); }
   } catch (e) { console.warn("[auto-grade]", e); }
   _autoGrading = false;
 }
