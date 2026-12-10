@@ -2703,6 +2703,7 @@ function copyVal(val) {
 
 function showToast(msg) {
   try { if (window._remoteCapture) window._remoteCapture.push(String(msg)); } catch (e) {}
+  if (window._autoQuiet) { try { console.info("[auto-grade]", msg); } catch (e) {} return; }
   const t = document.getElementById("copy-toast");
   t.textContent = msg;
   t.style.opacity = 1;
@@ -27205,7 +27206,7 @@ function _mTeamCtxHtml(r) {
   let list = []; try { list = _wmTeamContext(r.team || _mTeamFor(r.player), r.player); } catch (e) {}
   if (!list.length) return "";
   const col = l => /^(OUT|O)$/.test(l) ? "#f87171" : /^(D|DOUBTFUL)$/.test(l) ? "#fb923c" : /^(P|PROBABLE)$/.test(l) ? "#4ade80" : "#fbbf24";
-  const rows = list.map(x => `<div style="display:flex;gap:8px;align-items:baseline;padding:2px 0;white-space:nowrap;"><b style="color:${col(x.label)};min-width:50px;">${_mEsc(x.label)}</b><span style="color:#fff;font-weight:${x.self ? 800 : 600};">${_mEsc(displayPlayerName(x.name))}${x.self ? " (this pick)" : ""}</span>${x.tier ? `<span style="color:${x.tier === "HIGH" ? "#f87171" : x.tier === "MID" ? "#fbbf24" : "#8b93a0"};font-weight:800;font-size:10px;">${x.tier}</span>` : ""}<span style="color:#a8b0bb;font-size:10px;">${_mEsc([x.note, x.extra].filter(Boolean).join(" \u00b7 "))}</span></div>`).join("");
+  const rows = list.map(x => `<div style="display:flex;gap:8px;align-items:baseline;padding:3px 0;flex-wrap:wrap;border-top:1px solid #1a1d22;"><b style="color:${col(x.label)};min-width:44px;">${_mEsc(x.label)}</b><span style="color:#fff;font-weight:${x.self ? 800 : 700};">${_mEsc(displayPlayerName(x.name))}${x.self ? " (this pick)" : ""}</span>${x.tier ? `<span style="color:${x.tier === "HIGH" ? "#f87171" : x.tier === "MID" ? "#fbbf24" : "#cfd6e0"};font-weight:800;font-size:11px;">${x.tier}</span>` : ""}<span style="color:#dfe5ee;font-size:11px;font-weight:600;flex-basis:100%;white-space:normal;">${_mEsc([x.note, x.extra].filter(Boolean).join(" \u00b7 "))}</span></div>`).join("");
   const hot = list.filter(x => !/^(OUT|O)$/.test(String(x.label || ""))).length;   // Q / GTD / D / P on the team: the ones that matter
   return `<span data-tiphtml="${_mEsc(`<div style=\"font-size:9px;letter-spacing:.6px;color:#8b93a0;margin-bottom:3px;\">${_mEsc(r.team || "")} INJURY REPORT</div>` + rows)}" style="font-size:9px;font-weight:800;color:${hot ? "#fbbf24" : "#6b7380"};border:1px solid ${hot ? "#fbbf2466" : "#6b738044"};border-radius:4px;padding:1px 5px;white-space:nowrap;cursor:help;">${_mEsc(r.team || "")} ${list.length}${hot ? ` <span style="color:#fbbf24;">\u25cf${hot}</span>` : ""}</span>`;
 }
@@ -27797,7 +27798,7 @@ function _mAnchorMini(r) {
 // Instant hover tooltip: any element with data-tip (text) or data-tiphtml (our own markup) shows it at once — no title-attribute delay.
 (function () {
   let tip = null, cur = null;
-  const box = () => { if (tip) return tip; tip = document.createElement("div"); tip.id = "mtip"; tip.style.cssText = "display:none;position:fixed;z-index:99999;max-width:420px;background:#0c0d10;border:1px solid #7dd3fc66;border-radius:8px;padding:6px 10px;font:600 11px 'Plus Jakarta Sans',sans-serif;color:#e6edf5;box-shadow:0 8px 24px rgba(0,0,0,.55);pointer-events:none;white-space:pre-line;line-height:1.35;"; document.body.appendChild(tip); return tip; };
+  const box = () => { if (tip) return tip; tip = document.createElement("div"); tip.id = "mtip"; tip.style.cssText = "display:none;position:fixed;z-index:99999;max-width:min(560px,calc(100vw - 24px));box-sizing:border-box;overflow:hidden;background:#0c0d10;border:1px solid #7dd3fc88;border-radius:8px;padding:8px 12px;font:600 12px 'Plus Jakarta Sans',sans-serif;color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.6);pointer-events:none;white-space:pre-line;overflow-wrap:anywhere;line-height:1.4;"; document.body.appendChild(tip); return tip; };
   const show = el => { const t = box(); const h = el.getAttribute("data-tiphtml"); if (h) { t.innerHTML = h; t.style.whiteSpace = "normal"; } else { t.textContent = el.getAttribute("data-tip") || ""; t.style.whiteSpace = "pre-line"; } if (!t.textContent.trim()) return; t.style.display = "block"; const r = el.getBoundingClientRect(); let x = r.left, y = r.bottom + 5; const w = t.offsetWidth, hh = t.offsetHeight; if (x + w > innerWidth - 8) x = Math.max(8, innerWidth - w - 8); if (y + hh > innerHeight - 8) y = Math.max(8, r.top - hh - 5); t.style.left = x + "px"; t.style.top = y + "px"; cur = el; };
   const hide = () => { if (tip) tip.style.display = "none"; cur = null; };
   document.addEventListener("mouseover", e => { const el = e.target.closest && e.target.closest("[data-tip],[data-tiphtml]"); if (el && el !== cur) show(el); else if (!el && cur) hide(); }, true);
@@ -28772,8 +28773,13 @@ async function _mGradeParkedProfiles(auto) {
   if (total && currentTab === "tracker") try { renderTracker(); } catch (e) {}
   return total;
 }
-async function autoGradeTick() {
+// Auto-grade runs overnight and in the morning only (1 AM to noon local), at most once an hour, and silently: the every-10-minutes toasts
+// during the evening were noise. GRADE PENDING grades any time by hand.
+let _autoGradeLastAt = 0;
+async function autoGradeTick(force) {
   if (!autoGradeOn() || _autoGrading || gradingInProgress || document.hidden) return;
+  if (!force) { const h = new Date().getHours(); if (h < 1 || h >= 12) return; if (Date.now() - _autoGradeLastAt < 55 * 60000) return; }
+  _autoGradeLastAt = Date.now(); window._autoQuiet = true;
   const trk = bets.filter(b => b && b.result === "pending" && _mGameOver(b)).length;
   const mor = morningBets.filter(b => b.result === "pending" && _mGameOver(b)).length + morningSolo.filter(x => x.result === "pending" && _mGameOver({ gameDate: x.gameDate })).length;
   const solo = tabsSolo.filter(x => x.result === "pending" && _mGameOver(x)).length;
@@ -28786,7 +28792,7 @@ async function autoGradeTick() {
     if (solo) await tabsSoloGrade(true);
     try { await _mGradeParkedProfiles(true); } catch (e) { console.warn("[auto-grade parked]", e); }
   } catch (e) { console.warn("[auto-grade]", e); }
-  _autoGrading = false;
+  _autoGrading = false; window._autoQuiet = false;
 }
 setInterval(() => { try { autoGradeTick(); } catch (e) {} }, 10 * 60000);
 setTimeout(() => { try { autoGradeTick(); } catch (e) {} }, 45000);
@@ -29578,7 +29584,6 @@ async function _mPostNickByGame(hook, picks) {
       const r = await fetch(hook + (hook.includes("?") ? "&" : "?") + "wait=true", { method: "POST", body: fd });
       if (!r.ok) { const t = await r.text().catch(() => ""); throw new Error(`Discord said ${r.status} ${t.slice(0, 120)}`); }
     } catch (e) { fails.push(`${g}: Nick post failed \u2014 ` + (e && e.message || e)); showToast(`${g}: Nick post failed \u2014 ` + (e && e.message || e)); continue; }
-    try { await _mPostLinks(hook, gp); } catch (e) {}
     { const at = Date.now(); gp.forEach(b => { if (b.nickOdds == null) Object.assign(b, { nickOdds: b.odds, nickBook: b.book, nickAt: at }); }); saveMorningBets(); }
     posted++; sentPicks += gp.length;
   }
