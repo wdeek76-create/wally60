@@ -660,8 +660,51 @@ const BIG_KEYS = new Set(["nba_morning_solo_v1", "nba_tipoff_solo_v1", "nba_morn
   "nba_blender_bets", "nba_morning_bets_v1", "nba_tipoff_bets_v1", "nba_tabs_solo_v1", "nba_tabs_solo_meta_v1", "nba_model_log_v1"]);
 const _big = { cache: {}, ready: false, db: null, pending: {} };
 function _bigOpen() { return new Promise((res, rej) => { try { const r = indexedDB.open("nba_blender_big", 1); r.onupgradeneeded = () => { r.result.createObjectStore("kv"); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }); }
-function _bigFail(k, e) { console.error("[bigstore] SAVE FAILED", k, e); try { if (typeof showToast === "function") showToast("\u26a0 SAVE FAILED (" + k + ") \u2014 do not reload, export your bets"); } catch (e2) {} }
-function _bigWrite(k, v) { try { if (!_big.db) { _bigFail(k, "no database"); return; } const tx = _big.db.transaction("kv", "readwrite"); tx.onerror = tx.onabort = () => _bigFail(k, tx.error); const st = tx.objectStore("kv"); if (v == null) st.delete(k); else st.put(v, k); } catch (e) { _bigFail(k, e); } }
+const _BIG_REFETCHABLE = ["nba_headshot_cache_v1", "nba_oo_logos_v1"];   // photos / logos: big, and re-downloaded on demand — the first thing to go when room runs out
+window._saveFails = 0;
+function _bigFail(k, e) { window._saveFails++; console.error("[bigstore] SAVE FAILED", k, e); try { if (typeof showToast === "function") showToast("\u26a0 SAVE FAILED (" + k + ") \u2014 open STORAGE and free space, do not reload"); } catch (e2) {} try { _storageBanner(); } catch (e2) {} }
+function _bigEvict() { let n = 0; _BIG_REFETCHABLE.forEach(k => { if (_big.cache[k] != null) { delete _big.cache[k]; n++; try { const tx = _big.db.transaction("kv", "readwrite"); tx.objectStore("kv").delete(k); } catch (e) {} } }); try { if (typeof freeStorageSpace === "function") freeStorageSpace(2e6); } catch (e) {} return n; }
+function _bigWrite(k, v, retry) {
+  try {
+    if (!_big.db) { _bigFail(k, "no database"); return; }
+    const tx = _big.db.transaction("kv", "readwrite");
+    tx.onerror = tx.onabort = () => { const err = tx.error; if (!retry) { console.warn("[bigstore] write failed, evicting caches and retrying:", k, err && err.name); _bigEvict(); setTimeout(() => _bigWrite(k, v, true), 50); } else _bigFail(k, err); };
+    const st = tx.objectStore("kv"); if (v == null) st.delete(k); else st.put(v, k);
+  } catch (e) { if (!retry) { _bigEvict(); setTimeout(() => _bigWrite(k, v, true), 50); } else _bigFail(k, e); }
+}
+// Rolling backup of what must never be lost: the Tracker bets and both model logs, one snapshot a day, last 3 days, in the big store.
+function _backupSnapshot() {
+  try { if (!_big.ready) return; const d = localYMD(new Date()), key = "nba_backup_" + d;
+    const snap = { day: d, at: Date.now(), bets: _big.cache["nba_blender_bets"] || null, morning: _big.cache["nba_morning_bets_v1"] || null, tipoff: _big.cache["nba_tipoff_bets_v1"] || null };
+    if (!snap.bets && !snap.morning && !snap.tipoff) return;
+    _big.cache[key] = JSON.stringify(snap); _bigWrite(key, _big.cache[key]);
+    Object.keys(_big.cache).filter(x => /^nba_backup_\d{4}-\d{2}-\d{2}$/.test(x)).sort().slice(0, -3).forEach(x => { delete _big.cache[x]; _bigWrite(x, null); });
+  } catch (e) { console.warn("[backup]", e); }
+}
+function _backupList() { return Object.keys(_big.cache).filter(x => /^nba_backup_/.test(x)).sort().reverse().map(x => { try { const b = JSON.parse(_big.cache[x]); const n = v => { try { return (JSON.parse(v || "[]") || []).length; } catch (e) { return 0; } }; return { key: x, day: b.day, at: b.at, bets: n(b.bets), morning: n(b.morning), tipoff: n(b.tipoff) }; } catch (e) { return null; } }).filter(Boolean); }
+function storageRestore(key) {
+  try { const b = JSON.parse(_big.cache[key] || "null"); if (!b) { showToast("No such backup"); return; }
+    if (!confirm(`Restore the ${b.day} snapshot (${new Date(b.at).toLocaleTimeString()})?\n\nIt MERGES: any bet / pick in the snapshot that is missing now is put back. Nothing present now is removed or changed.`)) return;
+    let added = 0;
+    const merge = (k, v) => { if (!v) return; let cur = []; try { cur = JSON.parse(localStorage.getItem(k) || "[]") || []; } catch (e) {} const have = new Set(cur.map(x => String(x.id))); let n = 0; (JSON.parse(v) || []).forEach(x => { if (x && !have.has(String(x.id))) { cur.push(x); n++; } }); if (n) { localStorage.setItem(k, JSON.stringify(cur)); added += n; } };
+    merge("nba_blender_bets", b.bets); merge("nba_morning_bets_v1", b.morning); merge("nba_tipoff_bets_v1", b.tipoff);
+    showToast(added ? `Restored ${added} missing item${added === 1 ? "" : "s"} \u2014 reloading` : "Nothing was missing"); if (added) setTimeout(() => location.reload(), 900);
+  } catch (e) { showToast("Restore failed: " + (e && e.message || e)); }
+}
+// STORAGE: usage, the biggest keys, free space, backups
+async function storagePanel() {
+  let est = null; try { est = await navigator.storage.estimate(); } catch (e) {}
+  const mb = n => (n / 1048576).toFixed(1) + " MB";
+  const big = Object.keys(_big.cache).map(k => ({ k, n: (_big.cache[k] || "").length })).sort((a, b) => b.n - a.n).slice(0, 8);
+  const loc = []; try { for (const k in localStorage) { if (!Object.prototype.hasOwnProperty.call(localStorage, k)) continue; loc.push({ k, n: (localStorage.getItem(k) || "").length }); } } catch (e) {} loc.sort((a, b) => b.n - a.n);
+  const locTotal = loc.reduce((a, x) => a + x.n, 0);
+  const lines = [`Browser quota: ${est ? `${mb(est.usage)} used of ${mb(est.quota)} (${Math.round(est.usage / est.quota * 100)}%)` : "unknown"}`, `localStorage: ${mb(locTotal * 2)} of ~5 MB`, `Failed saves this session: ${window._saveFails || 0}`, "", "Biggest in the big store:", ...big.map(x => `  ${x.k}: ${mb(x.n * 2)}`), "", "Biggest in localStorage:", ...loc.slice(0, 6).map(x => `  ${x.k}: ${mb(x.n * 2)}`), "", "Backups: " + (_backupList().map(b => `${b.day} (${b.bets} bets, ${b.morning} AM, ${b.tipoff} tip)`).join("; ") || "none yet")];
+  const act = prompt(lines.join("\n") + "\n\nType FREE to clear the refetchable caches (photos, logos, injuries, trends, team stats), or a backup day (YYYY-MM-DD) to restore from it.", "");
+  if (act == null) return; const t = act.trim();
+  if (/^free$/i.test(t)) { const n = _bigEvict(); try { _storageDeepTrim(); } catch (e) {} window._saveFails = 0; _storageBanner(); showToast(`Freed: ${n} big cache${n === 1 ? "" : "s"} + trimmed localStorage \u2014 photos / logos reload as needed`); return; }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) { storageRestore("nba_backup_" + t); return; }
+}
+function _storageBanner() { try { let el = document.getElementById("storage-banner"); if (!window._saveFails) { if (el) el.remove(); return; } if (!el) { el = document.createElement("div"); el.id = "storage-banner"; el.style.cssText = "position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:99998;background:#7f1d1d;border:1px solid #f87171;color:#fff;border-radius:10px;padding:8px 14px;font:800 12px 'Plus Jakarta Sans',sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.5);display:flex;gap:10px;align-items:center;"; document.body.appendChild(el); } el.innerHTML = `\u26a0 ${window._saveFails} save${window._saveFails === 1 ? "" : "s"} FAILED \u2014 storage is full. <button onclick="storagePanel()" style="background:#fff;border:none;color:#7f1d1d;border-radius:6px;padding:4px 10px;font-weight:800;cursor:pointer;">STORAGE</button>`; } catch (e) {} }
 (function () {
   const L = Storage.prototype, g = L.getItem, s = L.setItem, r = L.removeItem;
   L.getItem = function (k) { if (this === localStorage && BIG_KEYS.has(k)) { const v = _big.cache[k]; return v != null ? v : g.call(this, k); } return g.call(this, k); };
@@ -676,6 +719,8 @@ function _bigWrite(k, v) { try { if (!_big.db) { _bigFail(k, "no database"); ret
       BIG_KEYS.forEach(k => { let v = null; try { v = g.call(localStorage, k); } catch (e) {} if (v != null) { _big.cache[k] = v; _bigWrite(k, v); try { r.call(localStorage, k); } catch (e) {} } });
     } catch (e) { console.warn("[bigstore] IndexedDB unavailable, staying on localStorage", e); }
     _big.ready = true;   // a save that fired before this point was built on empty data, so it was dropped rather than written over the store
+    setTimeout(() => { try { _backupSnapshot(); } catch (e) {} }, 4000); setInterval(() => { try { _backupSnapshot(); } catch (e) {} }, 15 * 60000);
+    try { navigator.storage && navigator.storage.estimate && navigator.storage.estimate().then(e => { if (e && e.quota && e.usage / e.quota > 0.85) { console.warn("[storage] near quota, evicting caches"); _bigEvict(); } }); } catch (e) {}
     if ((_big.dropped || []).some(k => /_bets/.test(k))) setTimeout(() => { try { showToast("A save fired before your data had loaded and was skipped \u2014 re-check your last change"); } catch (e) {} }, 1500);
     try { window.dispatchEvent(new Event("bigstore-ready")); } catch (e) {}
   })();
@@ -16087,6 +16132,7 @@ function renderTracker() {
     <div id="tracker-controls">
       <span style="font-size:16px;font-weight:800;color:#fff;">${scopedBets.length} ${betKindFilter==='all'?'Bets':betKindFilter==='props'?'Props':betKindFilter==='totals'?'Totals':'Spreads'} Tracked</span>
       <button onclick="openQuickAdd()" title="Add a bet by hand: tag it AM / TIP OFF and whether it went to Discord" style="background:#22c55e;border:none;color:#050507;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:800;cursor:pointer;font-family:'Plus Jakarta Sans',sans-serif;">+ ADD BET</button>
+      <button onclick="storagePanel()" title="Storage usage, free space, restore a daily backup" style="background:transparent;border:1px solid #1a1d22;color:#a8b0bb;border-radius:6px;padding:7px 10px;font-size:12px;font-weight:700;cursor:pointer;font-family:'Plus Jakarta Sans',sans-serif;">\ud83d\udcbe</button>
       <button onclick="copyDailyRecapProps()" style="background:linear-gradient(135deg, #0c0d10 0%, #0a0d12 50%, #0c0d10 100%);border:1px solid #a855f7;color:#a855f7;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Plus Jakarta Sans',sans-serif;">Props Recap</button><button onclick="setRecapWebhook()" title="${getRecapWebhook() ? "Recap webhook is set \u2014 click to change it" : "Set the Discord webhook the Props Recap posts to"}" style="background:transparent;border:1px solid ${getRecapWebhook() ? "#22c55e" : "#a855f7"};color:${getRecapWebhook() ? "#22c55e" : "#a855f7"};border-radius:6px;padding:7px 10px;font-size:12px;font-weight:700;cursor:pointer;">${getRecapWebhook() ? "➤ WEBHOOK ✓" : "🔗 WEBHOOK"}</button>
       ${betKindFilter !== 'all' ? `<span style="font-size:10px;font-weight:700;color:#7dd3fc;background:#1e40af26;border:1px solid #1e40af55;border-radius:4px;padding:2px 8px;letter-spacing:0.5px;text-transform:uppercase;">${betKindFilter}</span>` : ''}
       ${modelFilter !== 'all' ? `<span style="font-size:10px;font-weight:700;color:${modelFilter==='tipoff'?'#fbbf24':'#93c5fd'};border:1px solid currentColor;border-radius:4px;padding:2px 8px;letter-spacing:0.5px;text-transform:uppercase;">${modelFilter==='tipoff'?'TIP OFF':'MORNING'}</span>` : ''}
@@ -27674,6 +27720,18 @@ function morningTrackRow(i) {
 }
 // Open Morning picks that are logged but not in the Tracker yet go to the Tracker AS LOGGED (the price and book they were logged at): no live re-check,
 // because by the time you press this the board prices may be gone, and the bet was already made at the logged price.
+// Picks that never went out (no card, no hand LOG) never reached the Tracker: this puts the last 4 days' untracked log picks in, graded ones with their result.
+function morningPushUntrackedToTracker() {
+  const cut = new Date(); cut.setDate(cut.getDate() - 4); const since = localYMD(cut);
+  const picks = morningBets.filter(b => !b.trackerId && (b.gameDate || "") >= since && !_mTwin(b));
+  if (!picks.length) { showToast("Every pick from the last 4 days is in the Tracker"); return; }
+  if (!confirm(`Add ${picks.length} untracked ${MORNING_TITLE_NICE} pick${picks.length === 1 ? "" : "s"} from the last 4 days to the Tracker (graded ones with their result)?\n\n${picks.slice(0, 8).map(b => `${b.gameDate} ${displayPlayerName(b.player)} ${b.ou === "over" ? "o" : "u"}${b.line} ${b.stat} ${b.result !== "pending" ? "\u2192 " + b.result.toUpperCase() : ""}`).join("\n")}${picks.length > 8 ? "\n\u2026" : ""}`)) return;
+  let n = 0;
+  picks.forEach(b => { try { if (_mPushTracker(b, true)) { b.cardAt = b.cardAt || Date.now(); delete b.cardSkip; n++; const tb = bets.find(x => x.id === b.trackerId); if (tb && b.result !== "pending") { tb.result = b.result; if (b.actual != null) tb.actual = b.actual; if (b.actualMin != null) tb.actualMin = b.actualMin; tb.gradedAt = b.gradedAt || Date.now(); } } } catch (e) {} });
+  try { saveMorningBets(); saveBets(); } catch (e) {}
+  showToast(n ? `${n} pick${n === 1 ? "" : "s"} added to the Tracker` : "Nothing new to add");
+  try { renderTracker(); } catch (e) {} renderMorning();
+}
 function morningSendLoggedToTracker(list) {
   const picks = (list || morningBets.filter(b => b.result === "pending" && !b.trackerId)).filter(b => !b.trackerId);
   if (!picks.length) { if (!list) showToast("Every open pick is already in the Tracker"); return; }
@@ -28095,6 +28153,7 @@ function renderMorning() {
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button onclick="morningToggleAutoGrade()" title="Grade everything automatically, every 10 min, once the games should be over" style="background:${autoGradeOn() ? "#22c55e22" : "transparent"};border:1px solid ${autoGradeOn() ? "#22c55e" : "#1a1d22"};color:${autoGradeOn() ? "#22c55e" : "#e6edf5"};border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;font-family:'Plus Jakarta Sans',sans-serif;">AUTO-GRADE: ${autoGradeOn() ? "ON" : "OFF"}</button>
         ${MORNING_PROFILE === "tipoff" ? `<button onclick="tipoffToggleAutoSend()" title="A game goes to Nick + Salt by itself once every source has rows for it (news loaded, range checked). Once per game per day." style="background:${tipoffAutoSendOn() ? "#a78bfa22" : "transparent"};border:1px solid ${tipoffAutoSendOn() ? "#a78bfa" : "#1a1d22"};color:${tipoffAutoSendOn() ? "#a78bfa" : "#e6edf5"};border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;font-family:'Plus Jakarta Sans',sans-serif;">\u26a1 AUTO SEND: ${tipoffAutoSendOn() ? "ON" : "OFF"}${tipoffAutoSendOn() ? ` <span style="font-weight:600;color:#a8b0bb;">\u00b7 ${_mAutoSent().games.length} sent \u00b7 ${_mTipoffCompleteGames().length} complete</span>` : ""}</button>` : ""}
+        <button onclick="storagePanel()" title="Storage usage, free space, restore a daily backup" style="background:transparent;border:1px solid #1a1d22;color:#a8b0bb;border-radius:6px;padding:6px 10px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Plus Jakarta Sans',sans-serif;">\ud83d\udcbe STORAGE</button>
         <button id="morning-grade-btn" onclick="morningGradePending()" title="Grade every open pick, solo and extra line whose game is over \u2014 both models" style="background:#22c55e;border:none;color:#050507;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;font-family:'Plus Jakarta Sans',sans-serif;">GRADE PENDING</button>
         ${btn(_mChecking ? "CHECKING\u2026" : "\u21bb CHECK RANGE", "morningCheckRange()", false, "#7dd3fc")}
       </div>
@@ -28105,7 +28164,8 @@ function renderMorning() {
       const salt = btn(getSalt() ? "✈ SEND" : "✈ SETUP", "morningPostSalt()", !!getSalt(), "#2AABEE") + (getSalt() ? btn("⚙", "morningSetSalt()", false) : "") + (getSalt() ? btn(getAvail() ? "✈ AVAIL" : "✈ AVAIL SETUP", "morningPostAvail()", !!getAvail(), "#2AABEE") + (getAvail() ? btn("⚙", "morningSetAvail()", false) : "") : "") + (getSalt() ? btn((getRemote() && getRemote().on) ? "\ud83d\udcf1 REMOTE ON" : "\ud83d\udcf1 REMOTE", "morningSetRemote()", !!(getRemote() && getRemote().on), "#a78bfa") : "");
       const disc = btn(getMorningWebhook() ? "🖼 SEND" : "🔗 WEBHOOK", "morningPostDiscord()", !!getMorningWebhook(), "#5865f2") + (getMorningWebhook() ? btn("⚙", "morningSetWebhook()", false) : "") + btn("@ TAG", "morningSetDiscordRole()", false) + (getMorningWebhook() ? btn("➤ POST RECAP", "morningPostDiscordRecap()", false, "#fbbf24") : "");
       const nLog = morningBets.filter(b => b.result === "pending" && !b.trackerId).length;
-      const tools = (nLog ? btn(`\u21aa ${nLog} LOGGED \u2192 TRACKER`, "morningSendLoggedToTracker()", true, "#22c55e") : "") + btn("→ TRACKER", "switchTab('tracker')", false, "#22c55e") + btn("🧹 UNSENT FROM TRACKER", "morningCleanUnsentFromTracker()", false, "#f87171") + btn("COPY TODAY", "morningCopyCard()", false) + btn("COPY LIVE", "morningCopyLive()", false, "#7dd3fc") + btn("COPY RECAP", "morningCopyDiscordRecap()", false);
+      const nUn = (() => { try { const c = new Date(); c.setDate(c.getDate() - 4); const since = localYMD(c); return morningBets.filter(b => !b.trackerId && (b.gameDate || "") >= since && !_mTwin(b)).length; } catch (e) { return 0; } })();
+      const tools = (nLog ? btn(`\u21aa ${nLog} LOGGED \u2192 TRACKER`, "morningSendLoggedToTracker()", true, "#22c55e") : "") + (nUn ? btn(`\u21aa ${nUn} UNTRACKED (4 DAYS) \u2192 TRACKER`, "morningPushUntrackedToTracker()", true, "#fbbf24") : "") + btn("→ TRACKER", "switchTab('tracker')", false, "#22c55e") + btn("🧹 UNSENT FROM TRACKER", "morningCleanUnsentFromTracker()", false, "#f87171") + btn("COPY TODAY", "morningCopyCard()", false) + btn("COPY LIVE", "morningCopyLive()", false, "#7dd3fc") + btn("COPY RECAP", "morningCopyDiscordRecap()", false);
       return `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;margin-bottom:10px;">${grp("Nick · recaps also go to Salt", "#00aaff", nick)}${grp("Salt", "#2AABEE", salt)}${MORNING_PROFILE === "tipoff" ? "" : grp("Discord", "#5865f2", disc)}${grp("Tracker · copies", "#22c55e", tools)}</div>`;
     })()}
     ${(() => { const sm = morningSummary(), lc = morningLastCheck; return `<div style="font-size:13px;color:#e6edf5;font-weight:700;" title="${_mEsc(sm.names)}">${sm.n} bet${sm.n === 1 ? "" : "s"}${sm.same ? ` \u00b7 ${sm.same} same player` : ""}${lc ? ` <span style="color:#a8b0bb;font-weight:600;">\u00b7 checked ${new Date(lc.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${lc.dropped ? `, ${lc.dropped} out of range dropped` : ", all in range"}</span>` : ""}</div>${sm.same ? `<div style="font-size:11px;color:#a8b0bb;margin-top:2px;">${_mEsc(sm.names)}</div>` : ""}`; })()}
