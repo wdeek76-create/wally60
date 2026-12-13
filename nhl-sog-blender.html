@@ -6417,6 +6417,16 @@ async function _nhlMaybePostDailyRecap() {
   _nhlRecapBusy = true;
   try { await _nhlMaybePostDailyRecapRun(); } finally { _nhlRecapBusy = false; }
 }
+function _nhlRecapMark(kind, day, key, list) {
+  _nhlRecapTried.add(kind + "|" + day);
+  list.push(day);
+  let saved = false;
+  try { localStorage.setItem(key, JSON.stringify(list.slice(-400))); saved = (JSON.parse(localStorage.getItem(key) || "[]") || []).includes(day); } catch (e) {}
+  try { document.cookie = `nhl_recap_${kind}_${day}=1; max-age=${60 * 60 * 24 * 30}; path=/; SameSite=Lax`; } catch (e) {}
+  if (!saved) saved = document.cookie.includes(`nhl_recap_${kind}_${day}=1`);
+  return saved;
+}
+function _nhlRecapCookie(kind, day) { try { return document.cookie.includes(`nhl_recap_${kind}_${day}=1`); } catch (e) { return false; } }
 async function _nhlMaybePostDailyRecapRun() {
   const toDiscord = !!_nhlRecapHook(), toSalt = typeof _nhlSaltTg === "function" && !!_nhlSaltTg();
   if (!toDiscord && !toSalt) return;
@@ -6431,13 +6441,13 @@ async function _nhlMaybePostDailyRecapRun() {
     if (day >= _ymdLocal(new Date(Date.now() + 86400000))) continue;
     const oldest = new Date(); oldest.setHours(0, 0, 0, 0); oldest.setDate(oldest.getDate() - NHL_RECAP_MAX_AGE_DAYS);
     if (ms < oldest.getTime()) continue;   // never auto-post an old day's recap
-    const needDiscord = toDiscord && !done.includes(day) && !_nhlRecapTried.has("d|" + day), needSalt = toSalt && !doneSalt.includes(day) && !_nhlRecapTried.has("s|" + day);
+    const needDiscord = toDiscord && !done.includes(day) && !_nhlRecapTried.has("d|" + day) && !_nhlRecapCookie("d", day), needSalt = toSalt && !doneSalt.includes(day) && !_nhlRecapTried.has("s|" + day) && !_nhlRecapCookie("s", day);
     if (!needDiscord && !needSalt) continue;
     const list = bets.filter(b => _nhlBetDayMs(b) === ms);
     if (!list.length || list.some(b => b.result === "pending")) continue;   // wait until every bet that day is graded
     const r = buildNhlRecapText({ dayMs: ms, clv: true }); if (!r) continue;
-    if (needDiscord) {
-      _nhlRecapTried.add("d|" + day); done.push(day); store(NHL_RECAP_POSTED_KEY, done);   // marked first: never twice
+    if (needDiscord && !_nhlRecapMark("d", day, NHL_RECAP_POSTED_KEY, done)) console.warn("[NHL] recap: can't save that it was posted — not posting");
+    else if (needDiscord) {
       try {
         const res = await fetch(_nhlRecapHook(), { method: "POST", body: _nhlHookForm({ content: r.text.slice(0, 1990), allowed_mentions: { parse: [] } }) });
         if (!res.ok) throw new Error(res.status + "");
@@ -6445,7 +6455,7 @@ async function _nhlMaybePostDailyRecapRun() {
       } catch (e) { console.warn("[NHL] recap post failed", day, e && e.message); }
     }
     if (needSalt) {
-      _nhlRecapTried.add("s|" + day); doneSalt.push(day); store(NHL_RECAP_POSTED_SALT_KEY, doneSalt);   // marked first: never twice
+      if (!_nhlRecapMark("s", day, NHL_RECAP_POSTED_SALT_KEY, doneSalt)) { console.warn("[NHL] recap: can't save that it was posted — not posting"); continue; }
       try {
         const tg = _nhlSaltTg();
         const j = await _nhlTgCall(tg.token, "sendMessage", { chat_id: tg.chat, text: r.text.slice(0, 4000), disable_web_page_preview: "true" });
