@@ -659,19 +659,26 @@ const BIG_KEYS = new Set(["nba_morning_solo_v1", "nba_tipoff_solo_v1", "nba_morn
   "nba_morning_ps_v1", "nba_tipoff_ps_v1", "nba_morning_psx_v1", "nba_tipoff_psx_v1", "nba_season_logs_v1", "nba_season_logs_v1_meta", "nba_starter_log_v1", "nba_headshot_cache_v1", "nba_oo_logos_v1",
   "nba_blender_bets", "nba_morning_bets_v1", "nba_tipoff_bets_v1", "nba_tabs_solo_v1", "nba_tabs_solo_meta_v1", "nba_model_log_v1"]);
 const _big = { cache: {}, ready: false, db: null, pending: {} };
-function _bigOpen() { return new Promise((res, rej) => { try { const r = indexedDB.open("nba_blender_big", 1); r.onupgradeneeded = () => { r.result.createObjectStore("kv"); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }); }
+function _bigOpen() { return new Promise((res, rej) => { try { const r = indexedDB.open("nba_blender_big", 1); r.onupgradeneeded = () => { r.result.createObjectStore("kv"); }; r.onsuccess = () => { const db = r.result; db.onclose = () => { console.warn("[bigstore] the browser closed the database connection; it reopens on the next write"); if (_big.db === db) _big.db = null; }; db.onversionchange = () => { try { db.close(); } catch (e) {} if (_big.db === db) _big.db = null; }; res(db); }; r.onerror = () => rej(r.error); } catch (e) { rej(e); } }); }
 const _BIG_REFETCHABLE = ["nba_headshot_cache_v1", "nba_oo_logos_v1"];   // photos / logos: big, and re-downloaded on demand — the first thing to go when room runs out
 window._saveFails = 0;
-function _bigFail(k, e) { window._saveFails++; console.error("[bigstore] SAVE FAILED", k, e); try { if (typeof showToast === "function") showToast("\u26a0 SAVE FAILED (" + k + ") \u2014 open STORAGE and free space, do not reload"); } catch (e2) {} try { _storageBanner(); } catch (e2) {} }
-function _bigEvict() { let n = 0; _BIG_REFETCHABLE.forEach(k => { if (_big.cache[k] != null) { delete _big.cache[k]; n++; try { const tx = _big.db.transaction("kv", "readwrite"); tx.objectStore("kv").delete(k); } catch (e) {} } }); try { if (typeof freeStorageSpace === "function") freeStorageSpace(2e6); } catch (e) {} return n; }
-function _bigWrite(k, v, retry) {
-  try {
-    if (!_big.db) { _bigFail(k, "no database"); return; }
-    const tx = _big.db.transaction("kv", "readwrite");
-    tx.onerror = tx.onabort = () => { const err = tx.error; if (!retry) { console.warn("[bigstore] write failed, evicting caches and retrying:", k, err && err.name); _bigEvict(); setTimeout(() => _bigWrite(k, v, true), 50); } else _bigFail(k, err); };
-    const st = tx.objectStore("kv"); if (v == null) st.delete(k); else st.put(v, k);
-  } catch (e) { if (!retry) { _bigEvict(); setTimeout(() => _bigWrite(k, v, true), 50); } else _bigFail(k, e); }
+function _bigFail(k, e) { window._saveFails++; window._saveLastErr = String(e && (e.name || e.message) || e); console.error("[bigstore] SAVE FAILED", k, e); try { _storageBanner(); } catch (e2) {} }
+function _bigEvict() { let n = 0; _BIG_REFETCHABLE.forEach(k => { if (_big.cache[k] != null) { delete _big.cache[k]; n++; try { if (_big.db) { const tx = _big.db.transaction("kv", "readwrite"); tx.objectStore("kv").delete(k); } } catch (e) {} } }); try { if (typeof freeStorageSpace === "function") freeStorageSpace(2e6); } catch (e) {} return n; }
+_big.dirty = new Set();   // keys whose last write did not land: retried every few seconds on a fresh connection until they do; the value is always the one in _big.cache
+async function _bigReopen() { try { if (_big.db) { try { _big.db.close(); } catch (e) {} } _big.db = null; _big.db = await _bigOpen(); return true; } catch (e) { console.warn("[bigstore] reopen failed", e); return false; } }
+function _bigPut(k, v) { return new Promise((res, rej) => { try { if (!_big.db) return rej(new Error("no database")); const tx = _big.db.transaction("kv", "readwrite"); tx.onerror = () => rej(tx.error || new Error("write failed")); tx.onabort = () => rej(tx.error || new Error("write aborted")); tx.oncomplete = () => res(true); const st = tx.objectStore("kv"); if (v == null) st.delete(k); else st.put(v, k); } catch (e) { rej(e); } }); }
+function _bigWrite(k, v) {
+  (async () => {
+    try { await _bigPut(k, v); _big.dirty.delete(k); if (!_big.dirty.size && window._saveFails) { window._saveFails = 0; _storageBanner(); } return; }
+    catch (e) {
+      const name = String(e && e.name || e);
+      if (/Quota/i.test(name)) _bigEvict();   // really out of room: photos / logos go first
+      await _bigReopen();                      // the usual cause: the browser closed the connection under the page
+      try { await _bigPut(k, v); _big.dirty.delete(k); return; } catch (e2) { _big.dirty.add(k); _bigFail(k, e2); }
+    }
+  })();
 }
+setInterval(async () => { if (!_big.dirty.size) return; await _bigReopen(); for (const k of [..._big.dirty]) { try { await _bigPut(k, _big.cache[k] != null ? _big.cache[k] : null); _big.dirty.delete(k); } catch (e) {} } if (!_big.dirty.size) { window._saveFails = 0; try { _storageBanner(); } catch (e) {} console.info("[bigstore] queued saves landed"); } }, 8000);
 // Rolling backup of what must never be lost: the Tracker bets and both model logs, one snapshot a day, last 3 days, in the big store.
 function _backupSnapshot() {
   try { if (!_big.ready) return; const d = localYMD(new Date()), key = "nba_backup_" + d;
@@ -704,7 +711,7 @@ async function storagePanel() {
   if (/^free$/i.test(t)) { const n = _bigEvict(); try { _storageDeepTrim(); } catch (e) {} window._saveFails = 0; _storageBanner(); showToast(`Freed: ${n} big cache${n === 1 ? "" : "s"} + trimmed localStorage \u2014 photos / logos reload as needed`); return; }
   if (/^\d{4}-\d{2}-\d{2}$/.test(t)) { storageRestore("nba_backup_" + t); return; }
 }
-function _storageBanner() { try { let el = document.getElementById("storage-banner"); if (!window._saveFails) { if (el) el.remove(); return; } if (!el) { el = document.createElement("div"); el.id = "storage-banner"; el.style.cssText = "position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:99998;background:#7f1d1d;border:1px solid #f87171;color:#fff;border-radius:10px;padding:8px 14px;font:800 12px 'Plus Jakarta Sans',sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.5);display:flex;gap:10px;align-items:center;"; document.body.appendChild(el); } el.innerHTML = `\u26a0 ${window._saveFails} save${window._saveFails === 1 ? "" : "s"} FAILED \u2014 storage is full. <button onclick="storagePanel()" style="background:#fff;border:none;color:#7f1d1d;border-radius:6px;padding:4px 10px;font-weight:800;cursor:pointer;">STORAGE</button>`; } catch (e) {} }
+function _storageBanner() { try { let el = document.getElementById("storage-banner"); if (!window._saveFails) { if (el) el.remove(); return; } if (!el) { el = document.createElement("div"); el.id = "storage-banner"; el.style.cssText = "position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:99998;background:#7f1d1d;border:1px solid #f87171;color:#fff;border-radius:10px;padding:8px 14px;font:800 12px 'Plus Jakarta Sans',sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.5);display:flex;gap:10px;align-items:center;"; document.body.appendChild(el); } el.innerHTML = `\u26a0 ${_big.dirty && _big.dirty.size ? _big.dirty.size + " save" + (_big.dirty.size === 1 ? "" : "s") + " waiting to land" : window._saveFails + " save" + (window._saveFails === 1 ? "" : "s") + " failed"} \u2014 ${/Quota/i.test(window._saveLastErr || "") ? "storage is full" : "browser closed the database (" + _mEsc(window._saveLastErr || "") + "); retrying every few seconds, your data is still in memory"}. <button onclick="storagePanel()" style="background:#fff;border:none;color:#7f1d1d;border-radius:6px;padding:4px 10px;font-weight:800;cursor:pointer;">STORAGE</button>`; } catch (e) {} }
 (function () {
   const L = Storage.prototype, g = L.getItem, s = L.setItem, r = L.removeItem;
   L.getItem = function (k) { if (this === localStorage && BIG_KEYS.has(k)) { const v = _big.cache[k]; return v != null ? v : g.call(this, k); } return g.call(this, k); };
