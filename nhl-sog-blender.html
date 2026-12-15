@@ -3049,7 +3049,11 @@ async function runNhlModel(opts) {
     _nhlModelSave();
     const newCount = nhlModelLog.length - logBefore;
     let tracked = { logged: 0, waiting: 0 };
+    const idsBefore = new Set(bets.map(b => b.id));
     try { tracked.logged = await _nhlCarryModelPicks(); } catch (e) {}
+    // New plays go to Nick's channel as soon as the run is done (only ones this run just added to the tracker).
+    const newIds = bets.filter(b => !idsBefore.has(b.id) && b.result === "pending").map(b => b.id);
+    if (newIds.length) setTimeout(() => sendNhlCard("nick", { auto: true, ids: newIds }).catch(e => console.warn("[NHL] auto Nick send", e && e.message)), 0);
     if (!opts.silent || newCount || tracked.logged) showNhlToast(`Ensemble: ${rows.length} pick${rows.length === 1 ? "" : "s"}${tracked.logged ? ` · ${tracked.logged} logged to tracker` : ""}${tracked.waiting ? ` · waiting on ${tracked.waiting} (load all 4 sources)` : ""}`);
   } catch (e) { console.error("[NHL model] run failed", e); showNhlToast("Model run failed: " + (e && e.message)); }
   finally { _nhlModelBusy = false; renderNhlModelTab(); try { _nhlPaintModelSummary(); } catch (e) {} }
@@ -6534,11 +6538,17 @@ async function _nhlPostToDiscord(blob, text, to) {
   const r = await fetch(to.url, { method: "POST", body: fd });
   if (!r.ok) throw new Error("Discord said " + r.status + " " + (await r.text()).slice(0, 120));
 }
-async function sendNhlCard(mode) {
-  if (mode === "discord" && !_nhlDiscordHookAsked()) setNhlDiscordWebhook();   // first time only; shift-click the button to change it
-  if (mode === "nick" && !_nhlNickHookAsked()) setNhlNickWebhook();
-  if (mode === "salt" && !_nhlSaltTgAsked()) setNhlSaltTelegram();
-  const all = nhlPendingForSend();
+// opts.auto (after a model run): Nick only, just the picks in opts.ids that haven't gone to Nick today and are still in
+// range — posted straight to his webhook, no popups, no clipboard fallback. Nothing set up / nothing new = silently nothing.
+async function sendNhlCard(mode, opts) {
+  opts = opts || {};
+  const auto = !!opts.auto;
+  if (auto && (mode !== "nick" || !_nhlNickHook())) return;
+  if (!auto && mode === "discord" && !_nhlDiscordHookAsked()) setNhlDiscordWebhook();   // first time only; shift-click the button to change it
+  if (!auto && mode === "nick" && !_nhlNickHookAsked()) setNhlNickWebhook();
+  if (!auto && mode === "salt" && !_nhlSaltTgAsked()) setNhlSaltTelegram();
+  let all = nhlPendingForSend();
+  if (auto) { const want = new Set(opts.ids || []); const t0 = _ymdLocal(new Date()); all = all.filter(b => want.has(b.id) && !(b.sentTo && b.sentTo[_nhlSentKey(mode)] === t0)); if (!all.length) return; }
   if (!all.length) { alert("No pending picks to send."); return; }
   const today = _ymdLocal(new Date());
   const sentToday = b => b.sentTo && b.sentTo[_nhlSentKey(mode)] === today;
@@ -6580,6 +6590,7 @@ async function sendNhlCard(mode) {
     }
     _nhlPaintCardReport();
     if (droppedNeg) console.log("[NHL card] left off " + droppedNeg + " pick(s):", refreshed.filter(b => !freshPicks.some(f => f.id === b.id)).map(b => b.player + " " + b.odds));
+    if (!freshPicks.length && auto) { if (btn) { btn.textContent = orig; btn.disabled = false; } return; }
     if (!freshPicks.length) { alert(mode === "me" ? "No open bet has FanDuel, Novig or ProphetX within 10 cents of play-to right now." : "No pending pick is still in range at the current price — nothing to send."); if (btn) { btn.textContent = orig; btn.disabled = false; } return; }
     if (mode === "copy") {   // the Discord card's picks as text, on the clipboard — nothing marked sent
       const plain = (await _nhlSaltText(freshPicks, false)).replace(/<\/?b>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
@@ -6623,7 +6634,11 @@ async function sendNhlCard(mode) {
         showNhlToast(`Posted ${freshPicks.length} to Nick's channel ✓`);
         if (btn) { btn.textContent = "✓ POSTED"; setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1500); }
         return;
-      } catch (err) { console.warn("[NHL] Nick webhook failed", err); alert("Couldn't post Nick's card (" + err.message + ") — copying it instead. Shift-click Send to Nick to fix the webhook."); }
+      } catch (err) {
+        console.warn("[NHL] Nick webhook failed", err);
+        if (auto) { showNhlToast("Auto-send to Nick failed (" + err.message + ") — hit Send to Nick"); if (btn) { btn.textContent = orig; btn.disabled = false; } return; }
+        alert("Couldn't post Nick's card (" + err.message + ") — copying it instead. Shift-click Send to Nick to fix the webhook.");
+      }
     }
     if (mode === "discord" && _nhlDiscordHook()) {
       {
