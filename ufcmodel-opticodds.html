@@ -5851,7 +5851,7 @@ async function exportModelCardImage() {
   const dotSize        = 7;
   const dotGap         = 6;
   const rankW          = 24;
-  const avatarSize     = 46;
+  const avatarSize     = 58;   // full-body cutout column (round headshot if none)
   const avatarGap      = 8;   // gap between avatar and rank number
   const chipW          = 72;
   const chipH          = 44;
@@ -5959,7 +5959,8 @@ async function exportModelCardImage() {
   // to a placeholder circle with the fighter's initial. Runs in parallel.
   // Also preloads country flags and captures record/country meta for each pick
   // so the export can decorate with all three.
-  const headshotMap = {};   // fighterName → HTMLImageElement or null (picks only)
+  const headshotMap = {};
+  const stanceMap = {};     // fighterName → ESPN full-body cutout or null   // fighterName → HTMLImageElement or null (picks only)
   const flagMap = {};       // fighterName → HTMLImageElement or null (picks only)
   const metaMap = {};       // fighterName → { country, record } (picks + opponents)
   {
@@ -6035,6 +6036,12 @@ async function exportModelCardImage() {
         loadImg(findMetaUrl(name, 'flagUrl')),
       ]);
       headshotMap[name] = headshot;
+      // ESPN full-body cutout (transparent PNG) when we know the athlete id.
+      const stK = findMatchKey(card.ml || {}, name);
+      const stM = stK ? card.ml[stK] : null;
+      stanceMap[name] = stM && stM.espnAthleteId
+        ? await loadImg(`https://a.espncdn.com/i/headshots/mma/players/stance/left/${stM.espnAthleteId}.png`)
+        : null;
       flagMap[name] = flag;
     }));
   }
@@ -6252,6 +6259,17 @@ async function exportModelCardImage() {
     const rowX = cardX + cardPadX;
     const height = rowH(rl);
 
+    // Fight panel with a colored edge bar: green for 5%+ edges, amber below.
+    ctx.fillStyle = 'rgba(255,255,255,0.02)';
+    roundRect(cardX + 8, ry - 2, tableW - 16, height + 2, 12);
+    ctx.fill();
+    ctx.save();
+    roundRect(cardX + 8, ry - 2, tableW - 16, height + 2, 12);
+    ctx.clip();
+    ctx.fillStyle = f.edge >= 5 ? GREEN : AMBER;
+    ctx.fillRect(cardX + 8, ry - 2, 3, height + 2);
+    ctx.restore();
+
     // Body geometry — chip centers on visible content
     const bodyTop = ry + 8;
     const bodyH = fighterLines.length * 18 + 6 + Math.max(1, rl.bookLines.length) * 18 + 18 + (rl.liq.some(x => !x.limit) ? 18 : 0) + (rl.liq.some(x => x.limit) ? 18 : 0) + (rl.hasMeta ? 14 : 0);
@@ -6260,6 +6278,26 @@ async function exportModelCardImage() {
     // Avatar (pick's headshot) on left, cover-fit into a circle with flag corner
     const avatarCX = rowX + avatarSize / 2;
     const avatarCY = bodyMidY;
+    const stance = stanceMap[pickName];
+    if (stance) {
+      // Full-body cutout, head to knees, centered in the avatar column and
+      // faded to transparent at the bottom (offscreen mask, so no box shows).
+      const iw = stance.naturalWidth, ih = stance.naturalHeight;
+      const sh = ih * 0.6, h = height - 4;
+      let sw = iw, w = h * iw / sh;
+      if (w > avatarSize + 6) { w = avatarSize + 6; sw = w * sh / h; }
+      const sx = (iw - sw) / 2, dx = rowX + (avatarSize - w) / 2, dy = ry;
+      const oc = document.createElement('canvas');
+      oc.width = Math.ceil(w * DPI); oc.height = Math.ceil(h * DPI);
+      const ox = oc.getContext('2d');
+      ox.imageSmoothingQuality = 'high';
+      ox.drawImage(stance, sx, 0, sw, sh, 0, 0, oc.width, oc.height);
+      ox.globalCompositeOperation = 'destination-in';
+      const fade = ox.createLinearGradient(0, 0, 0, oc.height);
+      fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(0.62, 'rgba(0,0,0,1)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
+      ox.fillStyle = fade; ox.fillRect(0, 0, oc.width, oc.height);
+      ctx.drawImage(oc, dx, dy, w, h);
+    } else {
     const img = headshotMap[pickName];
     ctx.save();
     ctx.beginPath();
@@ -6317,6 +6355,7 @@ async function exportModelCardImage() {
       ctx.stroke();
     }
 
+    }
     // Rank number (right of avatar)
     const rankX = rowX + avatarSize + avatarGap;
     ctx.fillStyle = RANK;
