@@ -74,23 +74,40 @@ async function handle(id) {
 }
 
 // ── SIM RESULTS NAMING ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
-// theprop.shop saves every sim as "simulation_results.csv". The content script reports the projections file you loaded there; the sim
-// download that follows is renamed after it: "RG-NBA 2.17pm.csv" → "RGSIM-NBA 2.31pm.csv", in the same folder as the labeled files.
-const SIM_WINDOW_MS = 3 * 3600 * 1000;   // a load older than this no longer names a sim
+// theprop.shop saves every sim as "simulation_results.csv". On the Export to CSV click the content script reports the Projection Set that
+// is selected on the page; the download that follows is saved under it: "RG" → "RGSIM-NBA 2.31pm.csv", in the folder of the labeled files.
+// If the set could not be read, the projections file last loaded there (within 3 hours) names it; with neither, Chrome's name stays.
+const SIM_WINDOW_MS = 3 * 3600 * 1000, EXPORT_WINDOW_MS = 60 * 1000;
 const parseOurName = name => { const m = String(name || "").split(/[\\/]/).pop().match(/^([A-Za-z0-9]+?)(?:PS)?-(?:MASTER-)?(NBA|NFL)\b/i); return m ? { src: m[1].toUpperCase(), sport: m[2].toUpperCase() } : null; };
+const setTag = t => String(t || "").toUpperCase().replace(/[^A-Z0-9]+/g, "").replace(/SIM$/, "").slice(0, 24);   // "RG" → RG, "Saber v2" → SABERV2
+const simName = (src, sport) => `${src}SIM-${sport} ${clock()}.csv`;
+let pendingExport = null;   // { src, sport, at } from the click, used by the download that follows within a minute
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg) return;
   if (msg.type === "ps-upload") { const p = parseOurName(msg.name); if (!p) { reply(null); return; } const lastUpload = { ...p, at: Date.now(), file: msg.name }; chrome.storage.local.set({ lastUpload }, () => reply(lastUpload)); return true; }
-  if (msg.type === "ps-last") { chrome.storage.local.get({ lastUpload: null }, s => reply(s.lastUpload && Date.now() - s.lastUpload.at < SIM_WINDOW_MS ? s.lastUpload : null)); return true; }
+  if (msg.type === "ps-export") {
+    chrome.storage.local.get({ lastUpload: null, folder: "PropShop" }, s => {
+      const up = s.lastUpload && Date.now() - s.lastUpload.at < SIM_WINDOW_MS ? s.lastUpload : null;
+      const src = setTag(msg.set) || (up && up.src) || "", sport = /^(NBA|NFL)$/.test(msg.sport || "") ? msg.sport : (up && up.sport) || "NBA";
+      if (!src) { pendingExport = null; reply(null); return; }
+      pendingExport = { src, sport, at: Date.now() };
+      chrome.storage.local.set({ lastExport: pendingExport });   // survives a worker restart between the click and the download
+      reply({ name: simName(src, sport) });
+    });
+    return true;
+  }
 });
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   const base = String(item.filename || "").split(/[\\/]/).pop();
   if (!/^simulation[_ -]?results.*\.csv$/i.test(base)) return;                       // only the sim export; everything else keeps Chrome's name
-  chrome.storage.local.get({ lastUpload: null, folder: "PropShop", enabled: true }, s => {
-    const u = s.lastUpload;
-    if (!s.enabled || !u || Date.now() - u.at > SIM_WINDOW_MS) { suggest(); return; }
+  chrome.storage.local.get({ lastUpload: null, lastExport: null, folder: "PropShop", enabled: true }, s => {
+    if (!s.enabled) { suggest(); return; }
+    const ex = [pendingExport, s.lastExport].find(x => x && Date.now() - x.at < EXPORT_WINDOW_MS);   // the set selected when Export was clicked
+    const up = s.lastUpload && Date.now() - s.lastUpload.at < SIM_WINDOW_MS ? s.lastUpload : null;   // else the file loaded into the sim
+    const u = ex || up;
+    if (!u) { suggest(); return; }
     const folder = String(s.folder || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 60);
-    suggest({ filename: (folder ? folder + "/" : "") + `${u.src}SIM-${u.sport} ${clock()}.csv`, conflictAction: "uniquify" });
+    suggest({ filename: (folder ? folder + "/" : "") + simName(u.src, u.sport), conflictAction: "uniquify" });
   });
   return true;   // suggest() is called asynchronously
 });

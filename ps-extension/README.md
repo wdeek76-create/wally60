@@ -33,3 +33,8 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 
 - **Sim results named after what you loaded.** On theprop.shop the extension notes the projections file you load into the sim (file picker or drag-and-drop). The `simulation_results.csv` that follows is saved as `RGSIM-NBA 2.31pm.csv` (source + SIM + sport + time) in the same folder as the labeled files. A small badge bottom-left shows what is loaded. A load older than 3 hours no longer names a sim, and any other download keeps its own name.
 - Needs the new site permission for theprop.shop: after updating, reload the extension and refresh the theprop.shop tab.
+
+## 2.6
+
+- **Projection set named for you.** After you load one of the labeled files into the sim (`RG-NBA 2.17pm.csv`), the field where the site asks for the projection set's name is filled with the source (`RG`). Only an empty name field is touched (one in a dialog, or one labelled as the set / a name), never the player search and never text you already typed. Nothing is submitted for you.
+- **Export named from the set.** On the Export to CSV click the selected Projection Set is read from the page and the download is saved as `RGSIM-NBA 2.31pm.csv`. If the set can't be read, the file last loaded names it.
