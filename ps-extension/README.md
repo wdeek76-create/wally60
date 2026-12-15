@@ -38,3 +38,7 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 
 - **Projection set named for you.** After you load one of the labeled files into the sim (`RG-NBA 2.17pm.csv`), the field where the site asks for the projection set's name is filled with the source (`RG`). Only an empty name field is touched (one in a dialog, or one labelled as the set / a name), never the player search and never text you already typed. Nothing is submitted for you.
 - **Export named from the set.** On the Export to CSV click the selected Projection Set is read from the page and the download is saved as `RGSIM-NBA 2.31pm.csv`. If the set can't be read, the file last loaded names it.
+
+## 2.7
+
+- Fix: the labeled files (RG-NBA, SABER-NBA, ...) were saving as `download.csv` since 2.5. The sim-export naming hook made Chrome ignore the name the extension gave its own files. The hook now hands each of our files its proper name, so they save as `RG-NBA <time>.csv` in the output folder like 2.3/2.4 did.

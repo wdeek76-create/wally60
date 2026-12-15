@@ -16,6 +16,10 @@ const dDownload = opts => new Promise(res => chrome.downloads.download(opts, id 
 // handlers: each read the same "parts so far", wrote back its own, and the last one won, so players from the other files were missing
 // from the MASTER while their raw exports had already been deleted. Every finished download now waits its turn in this queue, so each
 // merge sees everything before it, and a raw export is removed only after its players are stored and the combined file is written.
+// Names of the PropShop files this extension is writing, oldest first. Once an extension listens to onDeterminingFilename (we do, to name the
+// sim export), Chrome IGNORES the filename passed to downloads.download() and saves the file as "download.csv" unless that listener suggests
+// the name. So the listener hands each of our own downloads its intended name from this list.
+const ownNames = [];
 let chain = Promise.resolve();
 const enqueue = job => { chain = chain.then(job).catch(e => { console.warn("[ps-extension]", e); }); return chain; };
 
@@ -56,7 +60,9 @@ async function handle(id) {
   const fname = `${out.src}-${merged ? "MASTER-" : ""}${out.sport} ${clock()}.csv`;        // "RG-NBA 2.17pm.csv", merged parts → "STOK-MASTER-NFL 2.31pm.csv"
   // the labeled files go in their own folder inside Downloads (popup setting; empty = straight into Downloads), apart from the raw exports
   const folder = String(cfg.folder || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 60);
-  const newId = await dDownload({ url: "data:text/csv;charset=utf-8," + encodeURIComponent(csv), filename: (folder ? folder + "/" : "") + fname, conflictAction: "uniquify", saveAs: false });
+  const outPath = (folder ? folder + "/" : "") + fname;
+  ownNames.push(outPath);   // see the naming hook below: Chrome asks it for the name of our own file too
+  const newId = await dDownload({ url: "data:text/csv;charset=utf-8," + encodeURIComponent(csv), filename: outPath, conflictAction: "uniquify", saveAs: false });
   if (newId == null) { note("Couldn't write " + fname, "Chrome refused the PropShop file, so the raw export " + name + " was left in place."); return; }   // nothing is stored or removed when the output did not get written
 
   // store the day's parts (only today's are kept) together with the id of the file that now carries them: one write, inside the queue
@@ -98,6 +104,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   }
 });
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  if (item.byExtensionId && item.byExtensionId === chrome.runtime.id) {                // a file we are writing: give it the name we chose
+    const want = ownNames.shift();
+    if (want) { suggest({ filename: want, conflictAction: "uniquify" }); return; }
+    return;
+  }
   const base = String(item.filename || "").split(/[\\/]/).pop();
   if (!/^simulation[_ -]?results.*\.csv$/i.test(base)) return;                       // only the sim export; everything else keeps Chrome's name
   chrome.storage.local.get({ lastUpload: null, lastExport: null, folder: "PropShop", enabled: true }, s => {
