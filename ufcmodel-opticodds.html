@@ -5708,6 +5708,32 @@ function edgeBucketTrackRecord(wS, wE) {
   return edge => out.find(x => edge >= x.min && edge < x.max) || null;
 }
 
+// Weight-backtest track record per weight class (same pool, ≥1% flagging,
+// units and weight-class resolution as the backtest's weight class table).
+function weightClassTrackRecord(wS, wE) {
+  const cardsById = {};
+  (STATE.cards || []).forEach(c => { cardsById[c.id] = c; });
+  const out = {};
+  buildBacktestPool().forEach(b => {
+    const mkt = b.mlImpliedFair; if (mkt == null) return;
+    const parts = [];
+    if (b.saberProb != null) parts.push({ p: b.saberProb, w: wS });
+    if (b.eyeProb   != null) parts.push({ p: b.eyeProb,   w: wE });
+    if (b.stokProb  != null) parts.push({ p: b.stokProb,  w: 0 });
+    if (parts.length < 2) return;
+    const tw = parts.reduce((x, q) => x + q.w, 0); if (tw <= 0) return;
+    if (parts.reduce((x, q) => x + (q.w / tw) * q.p, 0) - mkt < EDGE_THRESHOLD) return;
+    const c = cardsById[b._cardId || b.cardId];
+    const k = c ? findMatchKey(c.ml || {}, b.fighter) : null;
+    const wc = normalizeWeightClass(k ? c.ml[k].weightClass : null);
+    if (!wc) return;
+    const e = (out[wc] = out[wc] || { w: 0, l: 0, units: 0, risked: 0 });
+    e.units += unitProfit(b); e.risked += unitStake(b);
+    if (b.status === 'win') e.w++; else e.l++;
+  });
+  return wc => (wc && out[wc]) || null;
+}
+
 async function exportModelCardImage() {
   const cardSel = document.getElementById('modelCardFilter');
   const cardId = cardSel ? cardSel.value : '';
@@ -5725,6 +5751,7 @@ async function exportModelCardImage() {
   const wEye    = +document.getElementById('modelWEye').value;
   const wAction = 0;  // slider removed
   const bucketFor = edgeBucketTrackRecord(wSaber, wEye);
+  const weightFor = weightClassTrackRecord(wSaber, wEye);
 
   // Build per-fighter model probs — same math as renderModel but scoped to
   // just this card. Then pair them up into fights (each fight = row for the
@@ -6077,12 +6104,13 @@ async function exportModelCardImage() {
   rowLayouts.forEach(rl => {
     const pMeta = metaMap[rl.pickName] || {};
     const oMeta = metaMap[rl.oppName] || {};
-    rl.hasMeta = !!(pMeta.record || pMeta.age != null || oMeta.record || oMeta.age != null || pMeta.weightClass || oMeta.weightClass);
+    rl.hasMeta = !!(pMeta.record || pMeta.age != null || oMeta.record || oMeta.age != null);
+    rl.weightClass = normalizeWeightClass(pMeta.weightClass || oMeta.weightClass || '') || null;
   });
 
   // Row height budget: fighter lines + Model/Fair + Market (+ optional
   // record/country line, only when meta exists for that pick).
-  const rowH = (r) => 8 + r.fighterLines.length * 18 + 6 + Math.max(1, r.bookLines.length) * 18 + 18 + (r.liq.some(x => !x.limit) ? 18 : 0) + (r.liq.some(x => x.limit) ? 18 : 0) + (r.hasMeta ? 14 : 0) + 10;
+  const rowH = (r) => 8 + r.fighterLines.length * 18 + 6 + Math.max(1, r.bookLines.length) * 18 + 18 + (r.liq.some(x => !x.limit) ? 18 : 0) + (r.liq.some(x => x.limit) ? 18 : 0) + (r.weightClass ? 18 : 0) + (r.hasMeta ? 14 : 0) + 10;
 
   // Compact list layout — each row uses dynamic height based on its content
   // (fighter matchup wraps + optional trailing meta line). 8px gap between rows.
@@ -6266,7 +6294,7 @@ async function exportModelCardImage() {
 
     // Body geometry — chip centers on visible content
     const bodyTop = ry + 8;
-    const bodyH = fighterLines.length * 18 + 6 + Math.max(1, rl.bookLines.length) * 18 + 18 + (rl.liq.some(x => !x.limit) ? 18 : 0) + (rl.liq.some(x => x.limit) ? 18 : 0) + (rl.hasMeta ? 14 : 0);
+    const bodyH = fighterLines.length * 18 + 6 + Math.max(1, rl.bookLines.length) * 18 + 18 + (rl.liq.some(x => !x.limit) ? 18 : 0) + (rl.liq.some(x => x.limit) ? 18 : 0) + (rl.weightClass ? 18 : 0) + (rl.hasMeta ? 14 : 0);
     const bodyMidY = bodyTop + bodyH / 2;
 
     // Avatar (pick's headshot) on left, cover-fit into a circle with flag corner
@@ -6483,6 +6511,26 @@ async function exportModelCardImage() {
     drawLiqLine('LIQ', rl.liq.filter(x => !x.limit));
     drawLiqLine('MAX', rl.liq.filter(x => x.limit));
 
+    // Weight class + the model's record in that weight class:
+    //   HEAVYWEIGHT  12-8  +3.1u  +15%
+    if (rl.weightClass) {
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      const lblFont = `600 9px ${FONT_STACK}`, valFont = `700 11px ${FONT_STACK}`;
+      const lbl = rl.weightClass.toUpperCase();
+      ctx.font = lblFont; ctx.fillStyle = MUTED;
+      ctx.fillText(lbl, midX, fy + 2);
+      let cx = midX + measureText(lbl, lblFont) + 8;
+      const wr = weightFor(rl.weightClass);
+      if (wr && (wr.w + wr.l)) {
+        const roi = wr.risked ? (wr.units / wr.risked) * 100 : 0;
+        const col = wr.units >= 0 ? GREEN : RED;
+        const parts = [[`${wr.w}-${wr.l}`, TEXT], [`${wr.units >= 0 ? '+' : ''}${wr.units.toFixed(1)}u`, col], [`${roi >= 0 ? '+' : ''}${Math.round(roi)}%`, col]];
+        ctx.font = valFont;
+        parts.forEach(([t, c], i) => { ctx.fillStyle = c; ctx.fillText(t, cx, fy); cx += measureText(t + '  ', valFont); });
+      }
+      fy += 18;
+    }
+
     // Trailing line: <pick record  Age N>  vs  <opp record  Age N>   Weight class
     const pMeta = metaMap[pickName] || {};
     const oMeta = metaMap[oppName] || {};
@@ -6494,8 +6542,8 @@ async function exportModelCardImage() {
     };
     const pStr = fmtSide(pMeta);
     const oStr = fmtSide(oMeta);
-    const weightClass = normalizeWeightClass(pMeta.weightClass || oMeta.weightClass || '');
-    if (pStr || oStr || weightClass) {
+    const weightClass = null;   // shown on its own line above, with its record
+    if (pStr || oStr) {
       ctx.font = FONT_KEY;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
