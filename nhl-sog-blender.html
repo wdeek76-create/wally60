@@ -2991,7 +2991,7 @@ async function runNhlModel(opts) {
         const anchor = _nhlAnchorKey(have, evs);
         const fairProb = _nhlPoissonHit(ou, line, projs[anchor]);
         rows.push({ player, line, ou, home, away, gameDateIso: iso, game: away + " @ " + home, odds: live.price, book: live.book, allBooks: live.allBooks,
-          projs, evs, agree: qual, of: have.length, anchorEv: evs[anchor], fairProb, minEv, playTo: _nhlPlayToFromProb(fairProb, NHL_PS_QUAL_EV) });
+          projs, evs, agree: qual, of: have.length, anchorEv: evs[anchor], fairProb, minEv, playTo: _nhlRulePlayTo(ou, line, projs) || _nhlPlayToFromProb(fairProb, NHL_PS_QUAL_EV) });
       }
     }
     rows.sort((a, b) => b.anchorEv - a.anchorEv);
@@ -4431,14 +4431,21 @@ function nhlPlayToOdds(fairOdds, evCutoff) {
 // rounded FAIR odds number — same reasoning as _nhlDisplayEv: rounding
 // FAIR to a whole price first and computing off THAT drifts a little,
 // exact prob doesn't.
-// Play-to anchor: the lowest source at NHL_PLAYTO_ANCHOR_EV (5%)+; play-to is the price where THAT source drops to 3%.
-// No source at 5%: the old anchor (lowest source at 3%+, skipping a sub-3% low one).
-const NHL_PLAYTO_ANCHOR_EV = 5;
+// Fair anchor (for the EV shown on cards): the lowest source at 3%+, skipping a sub-3% low one.
 function _nhlAnchorKey(keys, evs) {
   const sorted = keys.slice().sort((a, b) => (evs[a] || 0) - (evs[b] || 0));
-  const at5 = sorted.find(k => (evs[k] || 0) >= NHL_PLAYTO_ANCHOR_EV);
-  if (at5) return at5;
   return (evs[sorted[0]] || 0) >= NHL_PS_QUAL_EV ? sorted[0] : (sorted[1] || sorted[0]);
+}
+// Play-to = the worst price where the pick is STILL A PLAY by the rule: all 4 sources, 3 of them at 3%+, none negative.
+// Needs decimal d with (3rd-best source's hit chance) × d ≥ 1.03 and (worst source's) × d ≥ 1.
+function _nhlRulePlayTo(ou, line, projs) {
+  const ps = PS_SOURCE_KEYS_NHL.map(k => projs && projs[k] != null ? Number(projs[k]) : null);
+  if (ps.some(v => !(v > 0))) return null;
+  const hits = ps.map(v => _nhlPoissonHit(ou, line, v)).sort((a, b) => b - a);
+  const d = Math.max((1 + NHL_PS_QUAL_EV / 100) / hits[2], 1 / hits[hits.length - 1]);
+  if (!isFinite(d) || d <= 1) return null;
+  const b = d - 1;
+  return b >= 1 ? "+" + Math.ceil(b * 100) : String(-Math.floor(100 / b));   // rounded to the safe side
 }
 // A logged ensemble bet's fair probability off that anchor (its saved source projections + log-time edges),
 // so pending bets follow the same rule. Falls back to the stored fairProb.
@@ -5018,7 +5025,7 @@ function computeNhlPsEnsemble() {
     // NHL_PS_QUAL_EV bar (it's still >=0 or the gate above would've already killed it).
     const bySourceEv = [...entry.sources].sort((a, b) => (a.prop.ev || 0) - (b.prop.ev || 0));
     const worstSource = bySourceEv[0], secondWorstSource = bySourceEv[1] || bySourceEv[0];
-    const anchorSource = bySourceEv.find(x => (x.prop.ev || 0) >= NHL_PLAYTO_ANCHOR_EV) || ((worstSource.prop.ev || 0) >= NHL_PS_QUAL_EV ? worstSource : secondWorstSource);
+    const anchorSource = (worstSource.prop.ev || 0) >= NHL_PS_QUAL_EV ? worstSource : secondWorstSource;
     const anchorFairOdds = anchorSource ? _nhlFairOddsFromPriceEv(anchorSource.prop.odds, anchorSource.prop.ev) : null;
     const anchorFairProb = anchorSource ? _nhlFairProbFromPriceEv(anchorSource.prop.odds, anchorSource.prop.ev) : null;
     const anchorEv = anchorSource ? anchorSource.prop.ev : null;
@@ -5871,7 +5878,11 @@ async function _nhlRefreshPicksForCard(picks) {
 // back lets "10c worse than +105" come out as -105, not +95.
 function _nhlCents(am) { am = Number(am); return am >= 100 ? am - 100 : am <= -100 ? am + 100 : 0; }
 function _nhlShiftCents(am, c) { const v = _nhlCents(am) + c; return v >= 0 ? Math.round(v + 100) : Math.round(v - 100); }
-function _nhlCardPlayTo(b) { return b._psEnsemble && b.fairProb != null ? _nhlPlayToFromProb(_nhlBetFairProb(b), NHL_PS_QUAL_EV) : (b.playTo != null ? b.playTo : null); }
+function _nhlCardPlayTo(b) {
+  if (b._psEnsemble && b.stat === "SOG" && b.sourceProjs) { const pt = _nhlRulePlayTo(b.ou, b.line, b.sourceProjs); if (pt != null) return pt; }
+  return _nhlCardPlayToOld(b);
+}
+function _nhlCardPlayToOld(b) { return b._psEnsemble && b.fairProb != null ? _nhlPlayToFromProb(_nhlBetFairProb(b), NHL_PS_QUAL_EV) : (b.playTo != null ? b.playTo : null); }
 // "My card": open bets only, FanDuel / Novig / ProphetX only, and only prices at or better than
 // 10 cents short of play-to. A pick with none of those three inside that window is left off.
 const NHL_ME_BOOKS = ["FanDuel", "Novig", "ProphetX"];
@@ -5911,7 +5922,11 @@ function _nhlStillInRange(b, opts) {
   const g = opts && opts.playToOnly ? null : _nhlLiveGate(b);
   if (g && !g.ok) return false; // a source negative (or <3 at 3%+) at the best price now — not a play any more
   const e = _nhlDisplayEv(b);
-  if (b._psEnsemble && b.fairProb != null) return e == null || e >= NHL_PS_QUAL_EV - 0.05; // 0.05 = rounding slack so a pick sitting exactly on play-to isn't dropped
+  if (b._psEnsemble && b.fairProb != null) {
+    const ptR = parseInt(_nhlCardPlayTo(b), 10), oR = parseInt(b.odds, 10);
+    if (!isNaN(ptR) && !isNaN(oR)) return oR >= ptR;   // at or better than play-to = still a play by the rule
+    return e == null || e >= NHL_PS_QUAL_EV - 0.05; // 0.05 = rounding slack so a pick sitting exactly on play-to isn't dropped
+  }
   const pt = parseInt(b.playTo), o = parseInt(b.odds);
   if (!isNaN(pt) && !isNaN(o)) return o >= pt;
   return e == null || e >= 0;
