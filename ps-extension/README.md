@@ -54,3 +54,9 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 - Sim export name comes from theprop.shop's Projection Set box, read from the site's real picker (`projection-select-label`). Whatever the box shows when you click Export to CSV is the name: "stok" → `STOKSIM-NBA <time>.csv`. No order of steps matters. Only if the box can't be read does the last loaded file, then the contents check, name it.
 - Upload: if the site asks for the set's name in a browser prompt, it opens prefilled with the source of the file you loaded (new `page.js`).
 - NBA re-downloads: only Saber (exported by game) is combined into a MASTER file. Any other NBA source re-downloaded the same day is saved as itself (`RG-NBA <time>.csv`) with exactly what the new file holds, and replaces the earlier one.
+
+## 3.0
+
+- Auto export: after you press Run simulation, Export to CSV is pressed for you once the run finishes (popup switch "Auto export when a PropShop sim finishes", on by default). The file is named from the Projection Set box as before.
+- Upload dialog ("Map CSV columns to data fields"): the Projection name box is filled with the source of the file you loaded (RG, STOK, SABER...) when it is empty or holds the file's own name. Anything you typed is left alone.
+- Enter in that dialog presses Confirm. Not while a dropdown list is open, and Enter on Cancel / Reset still does that button.
