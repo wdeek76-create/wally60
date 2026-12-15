@@ -28,3 +28,8 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 - **One file at a time.** Finished downloads are processed in a strict queue. Before, a source that dropped several files at once (Saber by game, Stok pass / rush / rec) was merged by overlapping handlers and players from some files were missing from the MASTER, while their raw exports had already been deleted. Each merge now sees everything before it, and a raw export is removed only after its players are stored and the combined file is written.
 - **Own folder.** The labeled PropShop files are saved in `Downloads/PropShop/` (change the name in the popup, or clear it to save straight into Downloads), apart from the raw exports.
 - The previous build is kept as `ps-extension-2.3-backup.zip` in the repo root.
+
+## 2.5
+
+- **Sim results named after what you loaded.** On theprop.shop the extension notes the projections file you load into the sim (file picker or drag-and-drop). The `simulation_results.csv` that follows is saved as `RGSIM-NBA 2.31pm.csv` (source + SIM + sport + time) in the same folder as the labeled files. A small badge bottom-left shows what is loaded. A load older than 3 hours no longer names a sim, and any other download keeps its own name.
+- Needs the new site permission for theprop.shop: after updating, reload the extension and refresh the theprop.shop tab.

@@ -73,6 +73,28 @@ async function handle(id) {
   note(`${out.src} ${out.sport} → PropShop`, `${n} players → ${folder ? folder + "/" : ""}${fname}${merged ? " (parts merged)" : ""}${cfg.keepOriginal ? "" : " (original removed)"}`);
 }
 
+// ── SIM RESULTS NAMING ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// theprop.shop saves every sim as "simulation_results.csv". The content script reports the projections file you loaded there; the sim
+// download that follows is renamed after it: "RG-NBA 2.17pm.csv" → "RGSIM-NBA 2.31pm.csv", in the same folder as the labeled files.
+const SIM_WINDOW_MS = 3 * 3600 * 1000;   // a load older than this no longer names a sim
+const parseOurName = name => { const m = String(name || "").split(/[\\/]/).pop().match(/^([A-Za-z0-9]+?)(?:PS)?-(?:MASTER-)?(NBA|NFL)\b/i); return m ? { src: m[1].toUpperCase(), sport: m[2].toUpperCase() } : null; };
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (!msg) return;
+  if (msg.type === "ps-upload") { const p = parseOurName(msg.name); if (!p) { reply(null); return; } const lastUpload = { ...p, at: Date.now(), file: msg.name }; chrome.storage.local.set({ lastUpload }, () => reply(lastUpload)); return true; }
+  if (msg.type === "ps-last") { chrome.storage.local.get({ lastUpload: null }, s => reply(s.lastUpload && Date.now() - s.lastUpload.at < SIM_WINDOW_MS ? s.lastUpload : null)); return true; }
+});
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  const base = String(item.filename || "").split(/[\\/]/).pop();
+  if (!/^simulation[_ -]?results.*\.csv$/i.test(base)) return;                       // only the sim export; everything else keeps Chrome's name
+  chrome.storage.local.get({ lastUpload: null, folder: "PropShop", enabled: true }, s => {
+    const u = s.lastUpload;
+    if (!s.enabled || !u || Date.now() - u.at > SIM_WINDOW_MS) { suggest(); return; }
+    const folder = String(s.folder || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 60);
+    suggest({ filename: (folder ? folder + "/" : "") + `${u.src}SIM-${u.sport} ${clock()}.csv`, conflictAction: "uniquify" });
+  });
+  return true;   // suggest() is called asynchronously
+});
+
 // Remove a file. Right after "complete" it can still be held by the browser / a scanner, so retry a few times before giving up
 // (and say so in the log + a notification instead of silently leaving two files).
 function removeOriginal(id, name, attempt) {
