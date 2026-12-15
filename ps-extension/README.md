@@ -22,3 +22,9 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 - Players with no numbers (OUT) are dropped, same as the blender.
 - Each file name carries the download time, so re-downloading later in the day never overwrites the earlier one.
 - To update: replace the folder's files and hit the refresh arrow on the extension card.
+
+## 2.4
+
+- **One file at a time.** Finished downloads are processed in a strict queue. Before, a source that dropped several files at once (Saber by game, Stok pass / rush / rec) was merged by overlapping handlers and players from some files were missing from the MASTER, while their raw exports had already been deleted. Each merge now sees everything before it, and a raw export is removed only after its players are stored and the combined file is written.
+- **Own folder.** The labeled PropShop files are saved in `Downloads/PropShop/` (change the name in the popup, or clear it to save straight into Downloads), apart from the raw exports.
+- The previous build is kept as `ps-extension-2.3-backup.zip` in the repo root.

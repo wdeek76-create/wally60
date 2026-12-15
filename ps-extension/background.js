@@ -1,57 +1,79 @@
-// Watches finished CSV downloads. A Tabs or Sharpr projections file gets a PropShop copy written next to it ("TABSPS2026-11-13.csv" / "SHARPRPS2026-11-13.csv").
+// Watches finished CSV downloads. A projections file from a source we know gets a PropShop copy written next to it
+// ("RG-NBA 2.17pm.csv", "STOK-MASTER-NFL 2.31pm.csv"), and the raw export is removed unless "keep original" is on.
 importScripts("convert.js");
 
 const clock = () => { const d = new Date(), h = d.getHours(), m = String(d.getMinutes()).padStart(2, "0"); return `${h % 12 || 12}.${m}${h < 12 ? "am" : "pm"}`; };   // 2.17pm
 const ourOwn = name => /-(MASTER-)?(NBA|NFL) \d{1,2}\.\d{2}(?:am|pm)(?: \(\d+\))?\.csv$/i.test(name);   // never re-convert a file we wrote
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 
+// promise wrappers (callback style works on every Chrome version)
+const sGet = defs => new Promise(res => chrome.storage.local.get(defs, res));
+const sSet = obj => new Promise(res => chrome.storage.local.set(obj, res));
+const dSearch = q => new Promise(res => chrome.downloads.search(q, res));
+const dDownload = opts => new Promise(res => chrome.downloads.download(opts, id => res(chrome.runtime.lastError ? null : id)));
+
+// ONE FILE AT A TIME. A source that drops several files at once (Saber by game, Stok pass / rush / rec) used to be handled by overlapping
+// handlers: each read the same "parts so far", wrote back its own, and the last one won, so players from the other files were missing
+// from the MASTER while their raw exports had already been deleted. Every finished download now waits its turn in this queue, so each
+// merge sees everything before it, and a raw export is removed only after its players are stored and the combined file is written.
+let chain = Promise.resolve();
+const enqueue = job => { chain = chain.then(job).catch(e => { console.warn("[ps-extension]", e); }); return chain; };
+
 chrome.downloads.onChanged.addListener(delta => {
   if (!delta.state || delta.state.current !== "complete") return;
-  chrome.downloads.search({ id: delta.id }, async items => {
-    const it = items && items[0]; if (!it) return;
-    const name = (it.filename || "").split(/[\\/]/).pop();
-    if (!/\.csv$/i.test(name) || ourOwn(name)) return;
-    chrome.storage.local.get({ enabled: true, keepOriginal: false }, async cfg => {
-      if (!cfg.enabled) return;
-      let text;
-      try { const r = await fetch("file://" + it.filename.replace(/\\/g, "/")); text = await r.text(); }
-      catch (e) { try { const r = await fetch(it.url); text = await r.text(); } catch (e2) { note("Couldn't read " + name, "Chrome blocked reading the file — turn on 'Allow access to file URLs' for this extension."); return; } }
-      let out;
-      try { out = toPropShop(text, name); } catch (e) { note("Convert failed: " + name, String(e && e.message || e)); return; }
-      if (!out) return;                                             // not a projections source we know: leave it alone
-      if (!out.n) { note(`${out.src}: nothing to convert`, `${name} has no projections in it yet — re-download once ${out.src} publishes numbers.`); return; }
-      // A source that comes in several files the same day is merged into ONE PropShop file, and the earlier combined file is replaced:
-      //   NBA — Saber (or any source) exported by game: a new file replaces the teams it covers, other teams from earlier files are kept.
-      //   NFL — Stok pass / rush / rec, RotoWire master / RB-WR-TE / QB, FTN full / QB: merged per player.
-      chrome.storage.local.get({ nflParts: {} }, st => {
-        let csv = out.csv, n = out.n, merged = false, replaceId = null;
-        const key = `${out.sport}|${out.src}|${today()}`;
-        if (key) {
-          const prev = st.nflParts[key];
-          if (prev && Array.isArray(prev.players) && prev.players.length) {
-            if (out.sport === "NFL") { const all = mergeNfl(prev.players, out.players); const o = nflCsv(all); csv = o.csv; n = o.n; out.players = all; }
-            else { const all = mergeNba(prev.players, out.players); csv = nbaCsv(all); n = all.length; out.players = all; }
-            merged = n !== out.players.length || true; replaceId = prev.fileId || null;
-          }
-          const parts = {}; Object.keys(st.nflParts).forEach(k => { if (k.endsWith("|" + today())) parts[k] = st.nflParts[k]; });   // only today's parts are kept
-          parts[key] = { players: out.players, at: Date.now() };
-          chrome.storage.local.set({ nflParts: parts });
-        }
-        const fname = `${out.src}-${merged ? "MASTER-" : ""}${out.sport} ${clock()}.csv`;        // "RG-NBA 2.17pm.csv", "STOK-NFL 2.17pm.csv", merged parts → "STOK-MASTER-NFL 2.31pm.csv"
-        const dataUrl = "data:text/csv;charset=utf-8," + encodeURIComponent(csv);
-        chrome.downloads.download({ url: dataUrl, filename: fname, conflictAction: "uniquify", saveAs: false }, newId => {
-          // the PropShop file is the one you keep: the raw export is removed (unless "keep original" is on in the popup)
-          if (!cfg.keepOriginal && newId != null) removeOriginal(it.id, name);
-          if (merged && replaceId != null && newId != null) removeOriginal(replaceId, "earlier " + out.src + " file");   // the combined file supersedes the earlier one
-          if (key && newId != null) chrome.storage.local.get({ nflParts: {} }, s2 => { if (s2.nflParts[key]) { s2.nflParts[key].fileId = newId; chrome.storage.local.set({ nflParts: s2.nflParts }); } });
-          chrome.storage.local.get({ log: [] }, s => { const log = [{ at: Date.now(), from: name, to: fname, src: out.src, sport: out.sport, n }].concat(s.log).slice(0, 20); chrome.storage.local.set({ log }); });
-          note(`${out.src} ${out.sport} → PropShop`, `${n} players → ${fname}${merged ? " (parts merged)" : ""}${cfg.keepOriginal ? "" : " (original removed)"}`);
-        });
-      });
-    });
-  });
+  enqueue(() => handle(delta.id));
 });
-// Remove the raw export. Right after "complete" the file can still be held by the browser / a scanner, so retry a few times before giving up
+
+async function handle(id) {
+  const items = await dSearch({ id });
+  const it = items && items[0]; if (!it) return;
+  const name = (it.filename || "").split(/[\\/]/).pop();
+  if (!/\.csv$/i.test(name) || ourOwn(name)) return;
+  const cfg = await sGet({ enabled: true, keepOriginal: false, folder: "PropShop" });
+  if (!cfg.enabled) return;
+
+  let text;
+  try { const r = await fetch("file://" + it.filename.replace(/\\/g, "/")); text = await r.text(); }
+  catch (e) { try { const r = await fetch(it.url); text = await r.text(); } catch (e2) { note("Couldn't read " + name, "Chrome blocked reading the file — turn on 'Allow access to file URLs' for this extension."); return; } }
+  let out;
+  try { out = toPropShop(text, name); } catch (e) { note("Convert failed: " + name, String(e && e.message || e)); return; }
+  if (!out) return;                                             // not a projections source we know: leave it alone
+  if (!out.n) { note(`${out.src}: nothing to convert`, `${name} has no projections in it yet — re-download once ${out.src} publishes numbers.`); return; }
+
+  // A source that comes in several files the same day is merged into ONE PropShop file, and the earlier combined file is replaced:
+  //   NBA — Saber (or any source) exported by game: a new file replaces the teams it covers, other teams from earlier files are kept.
+  //   NFL — Stok pass / rush / rec, RotoWire master / RB-WR-TE / QB, FTN full / QB: merged per player.
+  const st = await sGet({ nflParts: {} });
+  const key = `${out.sport}|${out.src}|${today()}`;
+  const prev = st.nflParts[key];
+  let csv = out.csv, n = out.n, players = out.players, merged = false, replaceId = null;
+  if (prev && Array.isArray(prev.players) && prev.players.length) {
+    if (out.sport === "NFL") { players = mergeNfl(prev.players, out.players); const o = nflCsv(players); csv = o.csv; n = o.n; }
+    else { players = mergeNba(prev.players, out.players); csv = nbaCsv(players); n = players.length; }
+    merged = true; replaceId = prev.fileId || null;
+  }
+
+  const fname = `${out.src}-${merged ? "MASTER-" : ""}${out.sport} ${clock()}.csv`;        // "RG-NBA 2.17pm.csv", merged parts → "STOK-MASTER-NFL 2.31pm.csv"
+  // the labeled files go in their own folder inside Downloads (popup setting; empty = straight into Downloads), apart from the raw exports
+  const folder = String(cfg.folder || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 60);
+  const newId = await dDownload({ url: "data:text/csv;charset=utf-8," + encodeURIComponent(csv), filename: (folder ? folder + "/" : "") + fname, conflictAction: "uniquify", saveAs: false });
+  if (newId == null) { note("Couldn't write " + fname, "Chrome refused the PropShop file, so the raw export " + name + " was left in place."); return; }   // nothing is stored or removed when the output did not get written
+
+  // store the day's parts (only today's are kept) together with the id of the file that now carries them: one write, inside the queue
+  const parts = {}; Object.keys(st.nflParts).forEach(k => { if (k.endsWith("|" + today())) parts[k] = st.nflParts[k]; });
+  parts[key] = { players, at: Date.now(), fileId: newId };
+  await sSet({ nflParts: parts });
+
+  // the PropShop file is the one you keep: the raw export goes (unless "keep original" is on), and so does the combined file this one supersedes
+  if (!cfg.keepOriginal) removeOriginal(it.id, name);
+  if (merged && replaceId != null) removeOriginal(replaceId, "earlier " + out.src + " file");
+
+  const s = await sGet({ log: [] });
+  await sSet({ log: [{ at: Date.now(), from: name, to: fname, src: out.src, sport: out.sport, n }].concat(s.log).slice(0, 20) });
+  note(`${out.src} ${out.sport} → PropShop`, `${n} players → ${folder ? folder + "/" : ""}${fname}${merged ? " (parts merged)" : ""}${cfg.keepOriginal ? "" : " (original removed)"}`);
+}
+
+// Remove a file. Right after "complete" it can still be held by the browser / a scanner, so retry a few times before giving up
 // (and say so in the log + a notification instead of silently leaving two files).
 function removeOriginal(id, name, attempt) {
   attempt = attempt || 1;
@@ -59,7 +81,7 @@ function removeOriginal(id, name, attempt) {
     const err = chrome.runtime.lastError;
     if (!err) { chrome.downloads.erase({ id }); return; }
     if (attempt < 5) { setTimeout(() => removeOriginal(id, name, attempt + 1), attempt * 1500); return; }
-    chrome.storage.local.get({ log: [] }, s => { const log = [{ at: Date.now(), from: name, to: "", src: "", n: 0, err: "original not removed: " + (err.message || "blocked") }].concat(s.log).slice(0, 20); chrome.storage.local.set({ log }); });
+    enqueue(async () => { const s = await sGet({ log: [] }); await sSet({ log: [{ at: Date.now(), from: name, to: "", src: "", n: 0, err: "original not removed: " + (err.message || "blocked") }].concat(s.log).slice(0, 20) }); });
     note("Original kept: " + name, "Chrome wouldn't delete the raw export (" + (err.message || "blocked") + "). Delete it by hand.");
   });
 }
