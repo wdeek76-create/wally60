@@ -2286,7 +2286,7 @@ function _nhlDisplayEv(b) {
   if (b._psEnsemble && b.fairProb != null) {
     const bookDecimal = oddsToDecimal(b.odds);
     if (bookDecimal == null) return null;
-    return ((b.fairProb * bookDecimal) - 1) * 100;
+    return ((_nhlBetFairProb(b) * bookDecimal) - 1) * 100;
   }
   const raw = calcEdge(b.odds, b.fair);
   if (raw == null) return null;
@@ -2988,8 +2988,7 @@ async function runNhlModel(opts) {
         const qual = vals.filter(e => e >= NHL_PS_QUAL_EV).length, minEv = Math.min(...vals);
         if (qual < 3 || minEv < 0) continue;
         // Fair = worst source that clears the bar, else the second-worst (same anchor as the ensemble).
-        const sorted = have.slice().sort((a, b) => evs[a] - evs[b]);
-        const anchor = evs[sorted[0]] >= NHL_PS_QUAL_EV ? sorted[0] : sorted[1];
+        const anchor = _nhlAnchorKey(have, evs);
         const fairProb = _nhlPoissonHit(ou, line, projs[anchor]);
         rows.push({ player, line, ou, home, away, gameDateIso: iso, game: away + " @ " + home, odds: live.price, book: live.book, allBooks: live.allBooks,
           projs, evs, agree: qual, of: have.length, anchorEv: evs[anchor], fairProb, minEv, playTo: _nhlPlayToFromProb(fairProb, NHL_PS_QUAL_EV) });
@@ -3342,8 +3341,7 @@ async function _nhlCarryModelPicks() {
   for (const x of open) {
     const have = Object.keys(x.projs || {}); if (have.length < PS_SOURCE_KEYS_NHL.length) continue; // all 4 sources or it doesn't go in
     const evs = x.evs || {};
-    const sorted = have.slice().sort((a, b) => (evs[a] || 0) - (evs[b] || 0));
-    const anchor = (evs[sorted[0]] || 0) >= NHL_PS_QUAL_EV ? sorted[0] : sorted[1];
+    const anchor = _nhlAnchorKey(have, evs);
     const fp = _nhlPoissonHit(x.ou, x.line, x.projs[anchor]);
     const gm = String(x.game || "").split("@").map(t => t.trim());
     let team = "";
@@ -4433,6 +4431,24 @@ function nhlPlayToOdds(fairOdds, evCutoff) {
 // rounded FAIR odds number — same reasoning as _nhlDisplayEv: rounding
 // FAIR to a whole price first and computing off THAT drifts a little,
 // exact prob doesn't.
+// Play-to anchor: the lowest source at NHL_PLAYTO_ANCHOR_EV (5%)+; play-to is the price where THAT source drops to 3%.
+// No source at 5%: the old anchor (lowest source at 3%+, skipping a sub-3% low one).
+const NHL_PLAYTO_ANCHOR_EV = 5;
+function _nhlAnchorKey(keys, evs) {
+  const sorted = keys.slice().sort((a, b) => (evs[a] || 0) - (evs[b] || 0));
+  const at5 = sorted.find(k => (evs[k] || 0) >= NHL_PLAYTO_ANCHOR_EV);
+  if (at5) return at5;
+  return (evs[sorted[0]] || 0) >= NHL_PS_QUAL_EV ? sorted[0] : (sorted[1] || sorted[0]);
+}
+// A logged ensemble bet's fair probability off that anchor (its saved source projections + log-time edges),
+// so pending bets follow the same rule. Falls back to the stored fairProb.
+function _nhlBetFairProb(b) {
+  if (b && b._psEnsemble && b.stat === "SOG" && b.sourceProjs && b.sourceEvs) {
+    const keys = Object.keys(b.sourceProjs).filter(k => b.sourceProjs[k] != null && b.sourceEvs[k] != null);
+    if (keys.length >= 3) { const k = _nhlAnchorKey(keys, b.sourceEvs), pr = Number(b.sourceProjs[k]); if (pr > 0) return _nhlPoissonHit(b.ou, b.line, pr); }
+  }
+  return b ? b.fairProb : null;
+}
 function _nhlPlayToFromProb(fairProb, evCutoff) {
   if (!fairProb) return null;
   const dec = (1 + (evCutoff || NHL_PS_QUAL_EV) / 100) / fairProb; const b = dec - 1;
@@ -5002,7 +5018,7 @@ function computeNhlPsEnsemble() {
     // NHL_PS_QUAL_EV bar (it's still >=0 or the gate above would've already killed it).
     const bySourceEv = [...entry.sources].sort((a, b) => (a.prop.ev || 0) - (b.prop.ev || 0));
     const worstSource = bySourceEv[0], secondWorstSource = bySourceEv[1] || bySourceEv[0];
-    const anchorSource = (worstSource.prop.ev || 0) >= NHL_PS_QUAL_EV ? worstSource : secondWorstSource;
+    const anchorSource = bySourceEv.find(x => (x.prop.ev || 0) >= NHL_PLAYTO_ANCHOR_EV) || ((worstSource.prop.ev || 0) >= NHL_PS_QUAL_EV ? worstSource : secondWorstSource);
     const anchorFairOdds = anchorSource ? _nhlFairOddsFromPriceEv(anchorSource.prop.odds, anchorSource.prop.ev) : null;
     const anchorFairProb = anchorSource ? _nhlFairProbFromPriceEv(anchorSource.prop.odds, anchorSource.prop.ev) : null;
     const anchorEv = anchorSource ? anchorSource.prop.ev : null;
@@ -5855,7 +5871,7 @@ async function _nhlRefreshPicksForCard(picks) {
 // back lets "10c worse than +105" come out as -105, not +95.
 function _nhlCents(am) { am = Number(am); return am >= 100 ? am - 100 : am <= -100 ? am + 100 : 0; }
 function _nhlShiftCents(am, c) { const v = _nhlCents(am) + c; return v >= 0 ? Math.round(v + 100) : Math.round(v - 100); }
-function _nhlCardPlayTo(b) { return b._psEnsemble && b.fairProb != null ? _nhlPlayToFromProb(b.fairProb, NHL_PS_QUAL_EV) : (b.playTo != null ? b.playTo : null); }
+function _nhlCardPlayTo(b) { return b._psEnsemble && b.fairProb != null ? _nhlPlayToFromProb(_nhlBetFairProb(b), NHL_PS_QUAL_EV) : (b.playTo != null ? b.playTo : null); }
 // "My card": open bets only, FanDuel / Novig / ProphetX only, and only prices at or better than
 // 10 cents short of play-to. A pick with none of those three inside that window is left off.
 const NHL_ME_BOOKS = ["FanDuel", "Novig", "ProphetX"];
@@ -6076,8 +6092,7 @@ async function _nhlRecheckCandidates(iso) {
     have.forEach(src => { evs[src] = Math.round((_nhlPoissonHit(c.ou, c.line, c.projs[src]) * d - 1) * 1000) / 10; });
     const vals = have.map(x => evs[x]);
     if (vals.filter(e => e >= NHL_PS_QUAL_EV).length < 3 || Math.min(...vals) < 0) continue;
-    const sorted = have.slice().sort((a, b) => evs[a] - evs[b]);
-    const anchor = evs[sorted[0]] >= NHL_PS_QUAL_EV ? sorted[0] : sorted[1];
+    const anchor = _nhlAnchorKey(have, evs);
     const fp = _nhlPoissonHit(c.ou, c.line, c.projs[anchor]);
     out.push(Object.assign(c, { odds: live.price, book: live.book, allBooks: live.allBooks, evs, sourcesAgreed: have, requiredQual: have.length,
       anchorFairProb: fp, anchorFairOdds: p2american(fp), anchorEv: evs[anchor], minEv: Math.min(...vals), qualCount: vals.filter(e => e >= NHL_PS_QUAL_EV).length }));
