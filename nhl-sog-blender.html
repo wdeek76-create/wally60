@@ -1881,8 +1881,43 @@ function _nhlTrackerDashHtml(d) {
   return `<div class="ddash">${kpis}<div class="dgrid">${panels}</div>
     <div class="dpanel wide"><div class="dhead"><span>By source group</span></div>${_nhlGroupTableHtml(d.groupBreak, d.groupPending)}</div></div>`;
 }
+// ── Tracker: play-to + every book that's at or better than it right now, with our edge at that book's price ──
+function _nhlBetWinProb(b) {
+  if (b._psEnsemble) { const p = _nhlBetFairProb(b); if (p != null) return p; }
+  return b.fair != null ? oddsToImplied(b.fair) : null;
+}
+function _nhlGoodAtHtml(b) {
+  const pt = parseInt(_nhlCardPlayTo(b), 10);
+  const list = (b.liveBooks && b.liveBooks.list) || b.allBooks || [];
+  if (isNaN(pt) || !list.length) return '<span style="color:#6b6896;">—</span>';
+  const p = _nhlBetWinProb(b), seen = new Set();
+  const good = list.filter(x => !x.alt && x.price != null && Number(x.price) >= pt && (!x.isExch || _nhlExchDeepEnough(x, pt)))
+    .sort((x, y) => y.price - x.price).filter(x => !seen.has(x.book) && seen.add(x.book));
+  if (!good.length) return '<span style="color:#f87171;font-size:11px;font-weight:700;">none in range</span>';
+  return good.map(x => { const d = oddsToDecimal(x.price), e = p != null && d != null ? (p * d - 1) * 100 : null;
+    return `<div style="white-space:nowrap;font-size:12px;line-height:1.5;"><span style="color:#fff;">${escapeHtmlBasic(x.book)}</span> <span style="color:#9fb8d6;">${x.price > 0 ? "+" : ""}${x.price}</span>${e != null ? ` <b style="color:${e >= 0 ? "#22c55e" : "#f87171"};">${e >= 0 ? "+" : ""}${e.toFixed(1)}%</b>` : ""}</div>`; }).join("");
+}
+// Refresh today's pending bets' live book prices (tracker open = at most every 5 min; ↻ = now; card sends store them too).
+let _nhlTrackerPricesAt = 0, _nhlTrackerPricesBusy = false;
+function _nhlStoreLiveBooks(refreshed) {
+  const at = Date.now(); let n = 0;
+  (refreshed || []).forEach(fp => { if (!fp._liveNow || !fp.allBooks) return; const real = bets.find(x => x.id === fp.id); if (real) { real.liveBooks = { at, list: fp.allBooks }; n++; } });
+  if (n) saveBets();
+  return n;
+}
+async function refreshNhlTrackerPrices(force) {
+  if (_nhlTrackerPricesBusy) return;
+  if (!force && Date.now() - _nhlTrackerPricesAt < 5 * 60 * 1000) return;
+  const open = nhlPendingForSend().filter(b => b.stat === "SOG" || !b.stat);
+  if (!open.length) return;
+  _nhlTrackerPricesBusy = true; _nhlTrackerPricesAt = Date.now();
+  const btn = document.getElementById("nhl-prices-btn"); if (btn) btn.textContent = "↻ …";
+  try { _nhlStoreLiveBooks(await _nhlRefreshPicksForCard(open)); } catch (e) { console.warn("[NHL] tracker price refresh", e && e.message); }
+  finally { _nhlTrackerPricesBusy = false; if (currentTab === "tracker") renderTracker(); }
+}
 function renderTracker() {
   const el = document.getElementById("tracker-tab");
+  setTimeout(() => refreshNhlTrackerPrices(false), 0);
   try { _nhlTopUpLateSources(); } catch (e) { console.warn("[NHL] late-source top-up", e && e.message); }
   const missingBetHeadshots = bets.some(b => b.player && !_tableHeadshotsNhl.has(nn(b.player)));
   if (missingBetHeadshots) { const teamsVisible = [...new Set(bets.map(b => b.team).filter(Boolean))]; if (teamsVisible.length) loadTableHeadshotsNhl(teamsVisible); _nhlWantHeadshots(bets.map(b => b.player)); }
@@ -2053,6 +2088,8 @@ function renderTracker() {
       <td style="padding:5px 7px;">${chipsRow || '<span style="color:#fff;">—</span>'}</td>
       <td style="padding:5px 7px;font-size:13px;text-align:center;font-weight:700;color:${(()=>{const e=_nhlDisplayEv(b);return e==null?'#6b6896':e>0?'#22c55e':'#f87171';})()}">${(()=>{const e=_nhlDisplayEv(b);return e==null?'—':(e>0?'+':'')+e.toFixed(1)+'%';})()}</td>
       <td style="padding:5px 7px;font-size:13px;color:#fff;text-align:center">${b.odds > 0 ? '+'+b.odds : b.odds}</td>
+      <td style="padding:5px 7px;font-size:13px;color:#00aaff;text-align:center;font-weight:700;white-space:nowrap;">${(() => { const pt = _nhlCardPlayTo(b); return pt == null ? '<span style="color:#6b6896;">—</span>' : (parseInt(pt, 10) > 0 ? '+' + parseInt(pt, 10) : String(parseInt(pt, 10))); })()}</td>
+      <td style="padding:5px 7px;text-align:left;">${b.result === 'pending' ? _nhlGoodAtHtml(b) + (b.liveBooks ? `<div style="font-size:10px;color:#6b819c;">as of ${new Date(b.liveBooks.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</div>` : '') : '<span style="color:#6b6896;">—</span>'}</td>
       <td style="padding:5px 7px;font-size:13px;color:${b.fair!=null?(b.odds>b.fair?'#22c55e':b.odds<b.fair?'#f87171':'#fff'):'#6b6896'};text-align:center;font-weight:600" title="${b._auto?'Anchored to the second-worst source projection, not the average.':b._psEnsemble?`Anchored to the worst source that still clears ${NHL_PS_QUAL_EV}% EV (second-worst as fallback) — not the average.`:''}">${b.fair!=null?(b.fair>0?'+'+b.fair:b.fair):'—'}</td>
       <td style="padding:5px 7px;font-size:13px;color:#fff;text-align:center;white-space:nowrap" title="${(b.allBooks && b.allBooks.length > 1) ? 'All books: ' + b.allBooks.map(x => `${x.book} ${x.price > 0 ? '+' : ''}${x.price}`).join(', ') : ''}">${b.book}${(b.allBooks && b.allBooks.length > 1) ? ` <span style="color:#9fb8d6;font-size:10px;">(+${b.allBooks.length - 1} more)</span>` : ''}</td>
       <td style="padding:5px 7px;font-size:13px;color:#fff;text-align:center">${b.stake.toFixed(2)}u</td>
@@ -2081,6 +2118,7 @@ function renderTracker() {
           autocomplete="off" autocorrect="off" spellcheck="false"
           style="background:#0a1628;border:1px solid #0d2035;border-radius:6px;padding:7px 14px;
             font-size:13px;color:#e2e8f0;outline:none;width:180px;font-family:'Inter',sans-serif;margin-left:auto;"/>
+        <button id="nhl-prices-btn" onclick="refreshNhlTrackerPrices(true)" title="Refresh live prices for today's open bets (Play to / Good at columns)" style="background:#0a1628;border:1px solid #0d2035;color:#9fb8d6;border-radius:6px;padding:7px 12px;font-size:13px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">↻ prices</button>
         <button id="nick-btn" onclick="if(event.shiftKey){setNhlNickWebhook();return;}sendNhlCard('nick')" title="Posts Nick's card to his channel (shift-click to change the webhook / role)" style="background:#0a1628;border:1px solid #0d2035;color:#00aaff;
           border-radius:6px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;
           font-family:'Inter',sans-serif;">⧉ Send to Nick</button>
@@ -2110,7 +2148,7 @@ function renderTracker() {
           <table style="width:auto;border-collapse:collapse;">
             <thead style="background:#0a1628;">
               <tr>
-                ${["PLAYER","TRACKED","STAT","LINE","ACTUAL","PROJ","SOURCES","EDGE (EV)","ODDS","FAIR","BOOK","STAKE","CLV","P&L","RESULT",""].map(h=>`<th style="padding:7px 7px;font-size:11px;color:#fff;font-weight:600;text-align:center;letter-spacing:0.5px;text-transform:uppercase;white-space:nowrap;">${h}</th>`).join("")}
+                ${["PLAYER","TRACKED","STAT","LINE","ACTUAL","PROJ","SOURCES","EDGE (EV)","ODDS","PLAY TO","GOOD AT","FAIR","BOOK","STAKE","CLV","P&L","RESULT",""].map(h=>`<th style="padding:7px 7px;font-size:11px;color:#fff;font-weight:600;text-align:center;letter-spacing:0.5px;text-transform:uppercase;white-space:nowrap;">${h}</th>`).join("")}
               </tr>
             </thead>
             <tbody id="bet-table-body">${betRows}</tbody>
@@ -6604,6 +6642,7 @@ async function sendNhlCard(mode, opts) {
   document.body.appendChild(holder);
   try {
     const refreshed = await _nhlRefreshPicksForCard(picks);
+    try { _nhlStoreLiveBooks(refreshed); } catch (e) {}
     // Only send picks still inside our threshold at the current live price. They stay in the tracker either way.
     const rangeOpts = mode === "discord" || mode === "copy" ? { playToOnly: true } : undefined;
     const freshPicks = mode === "me" ? _nhlMeCardPicks(refreshed) : refreshed.filter(b => b._liveNow && _nhlStillInRange(b, rangeOpts));
