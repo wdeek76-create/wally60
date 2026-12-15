@@ -5683,6 +5683,31 @@ async function postToDiscordDest(id, { text = '', blob = null, filename = null }
   }
 }
 
+// Weight-backtest track record per edge bucket (same pool, ≥1% flagging and
+// units as the Weight backtest), used to label the card image's edge chips.
+const EDGE_BUCKETS = [
+  { label: '1–2%', min: 1, max: 2 }, { label: '2–3%', min: 2, max: 3 },
+  { label: '3–4%', min: 3, max: 4 }, { label: '4–5%', min: 4, max: 5 },
+  { label: '5%+',  min: 5, max: Infinity },
+];
+function edgeBucketTrackRecord(wS, wE) {
+  const out = EDGE_BUCKETS.map(b => ({ ...b, w: 0, l: 0, units: 0, risked: 0 }));
+  buildBacktestPool().forEach(b => {
+    const mkt = b.mlImpliedFair; if (mkt == null) return;
+    const parts = [];
+    if (b.saberProb != null) parts.push({ p: b.saberProb, w: wS });
+    if (b.eyeProb   != null) parts.push({ p: b.eyeProb,   w: wE });
+    if (b.stokProb  != null) parts.push({ p: b.stokProb,  w: 0 });
+    if (parts.length < 2) return;
+    const tw = parts.reduce((x, q) => x + q.w, 0); if (tw <= 0) return;
+    const edge = parts.reduce((x, q) => x + (q.w / tw) * q.p, 0) - mkt;
+    const bk = out.find(x => edge >= x.min && edge < x.max); if (!bk) return;
+    bk.units += unitProfit(b); bk.risked += unitStake(b);
+    if (b.status === 'win') bk.w++; else bk.l++;
+  });
+  return edge => out.find(x => edge >= x.min && edge < x.max) || null;
+}
+
 async function exportModelCardImage() {
   const cardSel = document.getElementById('modelCardFilter');
   const cardId = cardSel ? cardSel.value : '';
@@ -5699,6 +5724,7 @@ async function exportModelCardImage() {
   const wSaber  = +document.getElementById('modelWSaber').value;
   const wEye    = +document.getElementById('modelWEye').value;
   const wAction = 0;  // slider removed
+  const bucketFor = edgeBucketTrackRecord(wSaber, wEye);
 
   // Build per-fighter model probs — same math as renderModel but scoped to
   // just this card. Then pair them up into fights (each fight = row for the
@@ -5828,7 +5854,7 @@ async function exportModelCardImage() {
   const avatarSize     = 46;
   const avatarGap      = 8;   // gap between avatar and rank number
   const chipW          = 72;
-  const chipH          = 44;
+  const chipH          = 62;   // edge + that edge range's record / ROI
 
   // Narrow but wide enough that most fighter matchups fit on ONE line without
   // hanging off the frame. Long matchups still wrap, but with the extra room
@@ -6484,7 +6510,20 @@ async function exportModelCardImage() {
     ctx.font = FONT_CHIP_N;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText((f.edge >= 0 ? '+' : '') + f.edge.toFixed(1), chipX + chipW / 2, chipY + chipH / 2);
+    const bk = bucketFor(f.edge);
+    const n = bk ? bk.w + bk.l : 0;
+    if (n) {
+      // Edge on top, then that edge range's history: record, then ROI.
+      ctx.fillText((f.edge >= 0 ? '+' : '') + f.edge.toFixed(1), chipX + chipW / 2, chipY + 17);
+      const roi = bk.risked ? (bk.units / bk.risked) * 100 : 0;
+      ctx.font = `700 9px ${FONT_STACK}`;
+      ctx.fillStyle = TEXT;
+      ctx.fillText(`${bk.label}  ${bk.w}-${bk.l}`, chipX + chipW / 2, chipY + 36);
+      ctx.fillStyle = roi >= 0 ? GREEN : RED;
+      ctx.fillText(`${roi >= 0 ? '+' : ''}${roi.toFixed(1)}% ROI`, chipX + chipW / 2, chipY + 49);
+    } else {
+      ctx.fillText((f.edge >= 0 ? '+' : '') + f.edge.toFixed(1), chipX + chipW / 2, chipY + chipH / 2);
+    }
 
     ry += height + 8;  // 8px gap to next row (no visible divider)
   });
