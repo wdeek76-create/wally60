@@ -32,13 +32,15 @@ async function handle(id) {
   const items = await dSearch({ id });
   const it = items && items[0]; if (!it) return;
   const name = (it.filename || "").split(/[\\/]/).pop();
-  if (!/\.csv$/i.test(name) || ourOwn(name)) return;
+  const simNamed = /SIM-(NBA|NFL) /i.test(name) || /^simulation[_ -]?results/i.test(name);   // a sim export is checked against its contents below
+  if (!/\.csv$/i.test(name) || (ourOwn(name) && !simNamed)) return;
   const cfg = await sGet({ enabled: true, keepOriginal: false, folder: "PropShop" });
   if (!cfg.enabled) return;
 
   let text;
   try { const r = await fetch("file://" + it.filename.replace(/\\/g, "/")); text = await r.text(); }
   catch (e) { try { const r = await fetch(it.url); text = await r.text(); } catch (e2) { note("Couldn't read " + name, "Chrome blocked reading the file — turn on 'Allow access to file URLs' for this extension."); return; } }
+  if (simNamed || /^[^\n]*market[^\n]*roi \(%\)/i.test(text.slice(0, 600))) { try { await handleSim(it, name, text, cfg); } catch (e) { console.warn("[ps-extension] sim", e); } return; }
   let out;
   try { out = toPropShop(text, name); } catch (e) { note("Convert failed: " + name, String(e && e.message || e)); return; }
   if (!out) return;                                             // not a projections source we know: leave it alone
@@ -92,11 +94,15 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg) return;
   if (msg.type === "ps-upload") { const p = parseOurName(msg.name); if (!p) { reply(null); return; } const lastUpload = { ...p, at: Date.now(), file: msg.name }; chrome.storage.local.set({ lastUpload }, () => reply(lastUpload)); return true; }
   if (msg.type === "ps-export") {
-    chrome.storage.local.get({ lastUpload: null, folder: "PropShop" }, s => {
+    chrome.storage.local.get({ lastUpload: null, lastExport: null, folder: "PropShop" }, s => {
       const up = s.lastUpload && Date.now() - s.lastUpload.at < SIM_WINDOW_MS ? s.lastUpload : null;
-      const src = setTag(msg.set) || (up && up.src) || "", sport = /^(NBA|NFL)$/.test(msg.sport || "") ? msg.sport : (up && up.sport) || "NBA";
+      // A file loaded AFTER the last export, with the page still showing the set that export used, means the picker was not switched
+      // (or could not be read): the new file names this export, not the old set. (The finished file is checked against its contents too.)
+      const shown = setTag(msg.set), le = s.lastExport;
+      const stale = !!(up && le && up.at > le.at && shown && shown === le.shown && up.src !== shown);
+      const src = (stale ? up.src : shown) || (up && up.src) || "", sport = /^(NBA|NFL)$/.test(msg.sport || "") ? msg.sport : (up && up.sport) || "NBA";
       if (!src) { pendingExport = null; reply(null); return; }
-      pendingExport = { src, sport, at: Date.now() };
+      pendingExport = { src, sport, at: Date.now(), shown };
       chrome.storage.local.set({ lastExport: pendingExport });   // survives a worker restart between the click and the download
       reply({ name: simName(src, sport) });
     });
@@ -122,6 +128,54 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   });
   return true;   // suggest() is called asynchronously
 });
+
+// ── SIM RESULTS: NAMED BY WHAT IS IN THEM ─────────────────────────────────────────────────────────────────────────────────────────────
+// The click only tells us which set the page SHOWED. Exporting several sets in a row could leave every file with the first set's name, so
+// once a sim export has finished it is checked against the projections this extension converted today: the Proj column of a sim is the
+// projection that was loaded (rounded to 0.1; combos are the sum), so the source whose numbers it carries is the source it came from.
+// If the name it got says a different source (or none), the file is rewritten under the right one. No clear match → the name is left alone.
+const SIM_STAT = { points: "pts", rebounds: "reb", assists: "ast", threes: "threepm" };
+const simKey = n => String(n || "").toLowerCase().replace(/[.'’]/g, "").replace(/\s+(jr|sr|ii|iii|iv|v)$/, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+function simSource(text, parts) {
+  const { headers, rows } = parseCSV(text);
+  const col = n => headers.find(h => h.toLowerCase().trim() === n);
+  const cP = col("player"), cM = col("market"), cV = col("proj");
+  if (!cP || !cM || !cV) return null;
+  const scores = [];
+  Object.keys(parts).forEach(k => {
+    const [sport, src, day] = k.split("|"); if (sport !== "NBA" || day !== today()) return;
+    const by = {}; (parts[k].players || []).forEach(p => { by[simKey(p.name)] = p; });
+    let seen = 0, hit = 0;
+    rows.forEach(r => {
+      const p = by[simKey(r[cP])], proj = parseFloat(r[cV]); if (!p || isNaN(proj)) return;
+      const toks = String(r[cM] || "").toLowerCase().replace(/^player_/, "").split("_").filter(t => t !== "made");
+      let sum = 0; for (const t of toks) { const f = SIM_STAT[t]; if (!f || p[f] == null) return; sum += p[f]; }
+      if (!toks.length) return;
+      seen++; if (Math.abs(sum - proj) <= 0.0501 + 1e-9) hit++;
+    });
+    if (seen >= 15) scores.push({ src, seen, hit, rate: hit / seen });
+  });
+  scores.sort((a, b) => b.rate - a.rate);
+  const best = scores[0], next = scores[1];
+  if (!best || best.rate < 0.9 || (next && next.rate > best.rate - 0.15)) return null;   // nothing matches clearly: do not guess
+  return best;
+}
+async function handleSim(it, name, text, cfg) {
+  const st = await sGet({ nflParts: {} });
+  const best = simSource(text, st.nflParts);
+  if (!best) return;
+  const want = best.src + "SIM-NBA";
+  if (name.toUpperCase().startsWith(want + " ")) return;                                  // already carries the right source
+  const folder = String(cfg.folder || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 60);
+  const fname = simName(best.src, "NBA"), outPath = (folder ? folder + "/" : "") + fname;
+  ownNames.push(outPath);
+  const newId = await dDownload({ url: "data:text/csv;charset=utf-8," + encodeURIComponent(text), filename: outPath, conflictAction: "uniquify", saveAs: false });
+  if (newId == null) { ownNames.pop(); return; }                                          // could not write it: the export stays as it is
+  removeOriginal(it.id, name);
+  const s = await sGet({ log: [] });
+  await sSet({ log: [{ at: Date.now(), from: name, to: fname, src: best.src, sport: "NBA", n: best.seen }].concat(s.log).slice(0, 20) });
+  note(`Sim renamed → ${fname}`, `${name} carries ${best.src}'s projections (${best.hit} of ${best.seen} lines match).`);
+}
 
 // Remove a file. Right after "complete" it can still be held by the browser / a scanner, so retry a few times before giving up
 // (and say so in the log + a notification instead of silently leaving two files).

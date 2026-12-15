@@ -42,3 +42,9 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 ## 2.7
 
 - Fix: the labeled files (RG-NBA, SABER-NBA, ...) were saving as `download.csv` since 2.5. The sim-export naming hook made Chrome ignore the name the extension gave its own files. The hook now hands each of our files its proper name, so they save as `RG-NBA <time>.csv` in the output folder like 2.3/2.4 did.
+
+## 2.8
+
+- Fix: exporting several sims in a row named them all after the first set (Stok's sim saved as RGSIM). Two changes:
+  - A file loaded after the last export now names the next export when the page is still showing the old set.
+  - Every finished sim export is checked against the projections converted today (its Proj column is the loaded projection). If the name says the wrong source, the file is rewritten under the right one. No clear match → the name is left alone.
