@@ -7,6 +7,9 @@
 
   // The value showing in the "Projection Set" picker: the label's own form control, whatever kind of dropdown the site uses.
   function projectionSet() {
+    // theprop.shop's own picker: <label id="projection-select-label">Projection Set</label> … <div role="combobox" aria-labelledby="projection-select-label"><span>stok</span>…
+    const own = document.querySelector('[role="combobox"][aria-labelledby="projection-select-label"]');
+    if (own) { const sp = own.querySelector(":scope > span"); const t = ((sp || own).textContent || "").replace(/\s+/g, " ").trim(); if (t) return t; }
     const labels = [...document.querySelectorAll("label, legend, span, p, div")].filter(el => /^\s*Projection Set\s*$/i.test(el.textContent || "") && !el.querySelector("label, legend, [role=combobox], select, input"));
     for (const lab of labels) {
       let box = lab.parentElement;
@@ -48,9 +51,12 @@
     mo.observe(document.documentElement, { childList: true, subtree: true });
   }
   // the file loaded into the sim: names the set, and names the export if the set can't be read later
-  const loaded = name => say({ type: "ps-upload", name: String(name || "") }, r => { if (r && r.src) { badge("Loaded: " + r.src + " " + r.sport); autofill(r.src); } });
-  document.addEventListener("change", e => { const t = e.target; if (t && t.type === "file" && t.files && t.files.length) loaded(t.files[0].name); }, true);
-  document.addEventListener("drop", e => { const f = e.dataTransfer && e.dataTransfer.files; if (f && f.length) loaded(f[0].name); }, true);
+  // the source of one of our files, read from its name right away (the site may ask for the set's name before the background script answers)
+  const srcOf = name => { const m = String(name || "").split(/[\\/]/).pop().match(/^([A-Za-z0-9]+?)(?:PS)?-(?:MASTER-)?(NBA|NFL)\b/i); return m ? m[1].toUpperCase() : ""; };
+  const mark = name => { const src = srcOf(name); try { const d = document.documentElement.dataset; if (src) { d.psExtSrc = src; d.psExtAt = String(Date.now()); } else delete d.psExtSrc; } catch (e) {} if (src) autofill(src); };
+  const loaded = name => say({ type: "ps-upload", name: String(name || "") }, r => { if (r && r.src) { badge("Loaded: " + r.src + " " + r.sport); } });
+  document.addEventListener("change", e => { const t = e.target; if (t && t.type === "file" && t.files && t.files.length) { mark(t.files[0].name); loaded(t.files[0].name); } }, true);
+  document.addEventListener("drop", e => { const f = e.dataTransfer && e.dataTransfer.files; if (f && f.length) { mark(f[0].name); loaded(f[0].name); } }, true);
 
   let hideT = null;
   function badge(text) {

@@ -55,8 +55,10 @@ async function handle(id) {
   let csv = out.csv, n = out.n, players = out.players, merged = false, replaceId = null;
   if (prev && Array.isArray(prev.players) && prev.players.length) {
     if (out.sport === "NFL") { players = mergeNfl(prev.players, out.players); const o = nflCsv(players); csv = o.csv; n = o.n; }
-    else { players = mergeNba(prev.players, out.players); csv = nbaCsv(players); n = players.length; }
-    merged = true; replaceId = prev.fileId || null;
+    else if (out.src === "SABER") { players = mergeNba(prev.players, out.players); csv = nbaCsv(players); n = players.length; }   // NBA: only Saber comes by game
+    // every other NBA source is one whole file: a re-download IS the new file, nothing from the earlier one is carried over
+    merged = players.length > out.players.length || out.sport === "NFL";   // "MASTER" only when earlier files really are in it
+    replaceId = prev.fileId || null;
   }
 
   const fname = `${out.src}-${merged ? "MASTER-" : ""}${out.sport} ${clock()}.csv`;        // "RG-NBA 2.17pm.csv", merged parts → "STOK-MASTER-NFL 2.31pm.csv"
@@ -74,7 +76,7 @@ async function handle(id) {
 
   // the PropShop file is the one you keep: the raw export goes (unless "keep original" is on), and so does the combined file this one supersedes
   if (!cfg.keepOriginal) removeOriginal(it.id, name);
-  if (merged && replaceId != null) removeOriginal(replaceId, "earlier " + out.src + " file");
+  if (replaceId != null) removeOriginal(replaceId, "earlier " + out.src + " file");
 
   const s = await sGet({ log: [] });
   await sSet({ log: [{ at: Date.now(), from: name, to: fname, src: out.src, sport: out.sport, n }].concat(s.log).slice(0, 20) });
@@ -96,13 +98,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === "ps-export") {
     chrome.storage.local.get({ lastUpload: null, lastExport: null, folder: "PropShop" }, s => {
       const up = s.lastUpload && Date.now() - s.lastUpload.at < SIM_WINDOW_MS ? s.lastUpload : null;
-      // A file loaded AFTER the last export, with the page still showing the set that export used, means the picker was not switched
-      // (or could not be read): the new file names this export, not the old set. (The finished file is checked against its contents too.)
-      const shown = setTag(msg.set), le = s.lastExport;
-      const stale = !!(up && le && up.at > le.at && shown && shown === le.shown && up.src !== shown);
-      const src = (stale ? up.src : shown) || (up && up.src) || "", sport = /^(NBA|NFL)$/.test(msg.sport || "") ? msg.sport : (up && up.sport) || "NBA";
+      // The Projection Set box on the page is the truth. Only when it could not be read does the file last loaded there name the export.
+      const shown = setTag(msg.set);
+      const src = shown || (up && up.src) || "", sport = /^(NBA|NFL)$/.test(msg.sport || "") ? msg.sport : (up && up.sport) || "NBA";
       if (!src) { pendingExport = null; reply(null); return; }
-      pendingExport = { src, sport, at: Date.now(), shown };
+      pendingExport = { src, sport, at: Date.now(), fromBox: !!shown };
       chrome.storage.local.set({ lastExport: pendingExport });   // survives a worker restart between the click and the download
       reply({ name: simName(src, sport) });
     });
@@ -161,7 +161,9 @@ function simSource(text, parts) {
   return best;
 }
 async function handleSim(it, name, text, cfg) {
-  const st = await sGet({ nflParts: {} });
+  const st = await sGet({ nflParts: {}, lastExport: null });
+  const le = [pendingExport, st.lastExport].find(x => x && x.fromBox && Date.now() - x.at < 3 * 60000);
+  if (le && name.toUpperCase().startsWith(le.src + "SIM-")) return;                      // named from the box on the page: that name stands
   const best = simSource(text, st.nflParts);
   if (!best) return;
   const want = best.src + "SIM-NBA";

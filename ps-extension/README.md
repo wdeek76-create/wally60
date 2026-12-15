@@ -48,3 +48,9 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 - Fix: exporting several sims in a row named them all after the first set (Stok's sim saved as RGSIM). Two changes:
   - A file loaded after the last export now names the next export when the page is still showing the old set.
   - Every finished sim export is checked against the projections converted today (its Proj column is the loaded projection). If the name says the wrong source, the file is rewritten under the right one. No clear match → the name is left alone.
+
+## 2.9
+
+- Sim export name comes from theprop.shop's Projection Set box, read from the site's real picker (`projection-select-label`). Whatever the box shows when you click Export to CSV is the name: "stok" → `STOKSIM-NBA <time>.csv`. No order of steps matters. Only if the box can't be read does the last loaded file, then the contents check, name it.
+- Upload: if the site asks for the set's name in a browser prompt, it opens prefilled with the source of the file you loaded (new `page.js`).
+- NBA re-downloads: only Saber (exported by game) is combined into a MASTER file. Any other NBA source re-downloaded the same day is saved as itself (`RG-NBA <time>.csv`) with exactly what the new file holds, and replaces the earlier one.
