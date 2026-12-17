@@ -1058,6 +1058,7 @@ a.plbk{color:var(--cyan)}
 .si:last-child{border-bottom:none}
 .si .nm{font-weight:700;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .si .nm .stl{width:22px;height:22px;object-fit:contain;vertical-align:-3px;margin-right:5px}
+.si .xsp{font-size:10px;font-weight:700;color:var(--dim);margin-left:4px;white-space:nowrap}
 .si .g{font-family:var(--mono);font-size:10px;color:var(--text);white-space:nowrap}
 .si .mhit{font-weight:800;color:var(--purple)}
 .si .lg{font-size:9px;font-weight:800;padding:2px 6px;border-radius:5px;background:rgba(34,197,94,.16);color:var(--purple)}
@@ -1243,12 +1244,12 @@ const bookShort = n => SHORT[String(n||'').toLowerCase()] || SHORT[canonBook(n)]
 // Quick arb ignores it (it always reads every book).
 let bookMode = ({'1':2,'2':2,'3':3})[LS.get('props_nba5','')] || 0;   // NV·PX (dropped) -> NV·PX·FD
 // 3 = Paste books (what a pasted pick opens with): FD, PX, Novig, Kalshi, DK, Courtside, Onyx, MGM -- each its own row + link
-const MODE_BOOKS = { 1:new Set(['novig','prophet x']), 2:new Set(['novig','prophet x','fanduel','4cx','courtside','onyx odds']),
+const MODE_BOOKS = { 1:new Set(['novig','prophet x']), 2:new Set(['novig','prophet x','fanduel','4cx']),
   3:new Set(['fanduel','prophet x','novig','kalshi','4cx','draftkings','courtside','onyx odds','betmgm']) };
 const MODE_LBL = { 0:'My books', 1:'NV · PX', 2:'NV · PX · FD', 3:'Paste books' };
 const mode5On = () => !!bookMode && sportKey==='nba' && viewMode==='sport'; // board only -- never the parlay tool or tracker
 const inMode5 = o => { const S=MODE_BOOKS[bookMode]; if(!S) return true; const r0=String(o.sportsbook||'').toLowerCase(), r=/onyx/.test(r0)?'onyx odds':/courtside/.test(r0)?'courtside':r0;
-  if(r==='onyx odds'||r==='courtside') return S.has(r);   // the DK skins only where listed by name (NV·PX·FD shows them, not DK itself)
+  if(r==='onyx odds'||r==='courtside') return S.has(r);   // the DK skins only where listed by name (Paste books)
   return S.has(r) || S.has(canonBook(r)); };
 
 // Market definitions per sport: key, label, keyword test on the OpticOdds market name (lowercased)
@@ -2175,7 +2176,7 @@ function weightedNear(levels, topPrice){
 // ───────────────────────── state ─────────────────────────
 let sportKey = LS.get('props_sport','nba');
 // Parlay-only sports (soccer, golf) never get a tab on the odds screen.
-if(!SPORTS[sportKey] || SPORTS[sportKey].parlayOnly) sportKey='nba';
+if(!SPORTS[sportKey] || (SPORTS[sportKey].parlayOnly && !leagueShown(sportKey))) sportKey='nba';
 let viewMode = 'sport';
 let injuriesFilter = 'all';
 let fixtures = [];          // normalized fixtures for the sport
@@ -2537,6 +2538,27 @@ const teamLogoFor = p => { const info=p.pid?playerInfo[p.pid]:null; const f=fixt
 const fixtureIsLive = fid => !!fixtures.find(f=>f.id===fid)?.live;
 // Typed (or hit Enter) before the sport finished loading: re-check as players come in.
 let pendingSearchEnter=false;
+// Teams from every league you have toggled on, so typing "chiefs" / "duke" / "KC" finds them from any tab.
+const TEAM_SPORTS = ['nba','nfl','cfb','ncaab','wnba','nhl','mlb'];
+const teamIdx = {}, teamIdxBusy = {};
+function teamIdxWarm(){ TEAM_SPORTS.filter(k=>leagueShown(k) && k!==sportKey).forEach(k=>{
+  const t=teamIdx[k]; if((t && Date.now()-t.at<30*60e3) || teamIdxBusy[k]) return;
+  const fromCache=loadSportCache(k); if(fromCache?.fixtures?.length){ teamIdx[k]={at:fromCache.at||Date.now(), fx:fromCache.fixtures}; if(Date.now()-(fromCache.at||0)<30*60e3) return; }
+  const S=SPORTS[k]; teamIdxBusy[k]=fetchFixturesRaw(S).then(raw=>{
+    const fx=filterFixtures(S, raw).map(f=>({ id:f.id, start:f.start_date, live:!!f.is_live,
+      home:{name:f.home_competitors?.[0]?.name||f.home_team_display||'', ab:f.home_competitors?.[0]?.abbreviation||'', logo:f.home_competitors?.[0]?.logo||''},
+      away:{name:f.away_competitors?.[0]?.name||f.away_team_display||'', ab:f.away_competitors?.[0]?.abbreviation||'', logo:f.away_competitors?.[0]?.logo||''} }));
+    teamIdx[k]={at:Date.now(), fx}; const q=$('#q')?.value; if(q && q.trim() && document.activeElement===$('#q')) suggest(q);
+  }).catch(e=>console.warn('[props] team list failed for',k,e.message)).finally(()=>{ delete teamIdxBusy[k]; }); }); }
+const teamNameHit = (c, q) => !!c && !!c.name && (nameMatches(c.name, q) || (!!c.ab && normName(c.ab)===normName(q)));
+function otherSportTeams(q){ if(amMode || normName(q).length<2) return [];
+  const out=[]; TEAM_SPORTS.filter(k=>leagueShown(k) && k!==sportKey).forEach(k=>(teamIdx[k]?.fx||[]).forEach(f=>{ if(f.live) return;
+    ['away','home'].forEach(side=>{ if(teamNameHit(f[side], q)) out.push({ sk:k, fxId:f.id, side, team:f[side], f }); }); }));
+  return out.sort((a,b)=>new Date(a.f.start)-new Date(b.f.start)).slice(0,8); }
+// open a team from another sport: switch to that tab, then its team page once its lines are in
+function openOtherTeam(h){ $('#sug').classList.remove('show'); $('#q').value=''; $('#q').blur(); collapseSearch();
+  switchSport(h.sk, ()=>{ const p=players.find(x=>x.isTeam && x.fixtureId===h.fxId && x.teamSide===h.side) || players.find(x=>x.isTeam && x.fixtureId===h.fxId && nameMatches(x.name, h.team.name));
+    if(!p) return false; openPlayer(p, 0); return true; }); }
 function searchRefresh(){
   const q=$('#q')?.value||''; if(!q.trim()) return;
   if(pendingSearchEnter && openSearchHit()) return;
@@ -2547,7 +2569,7 @@ const curMkeyNow = () => (!current || viewMode!=='sport' || current.isGame || cu
 function openSearchHit(){
   const q0=parseSearchQuery($('#q').value); const name=q0.name, mkey=q0.mkey||curMkeyNow();
   const hit=players.filter(p=>nameMatches(p.name,name||$('#q').value) && !fixtureIsLive(p.fixtureId))[0];
-  if(!hit) return false;
+  if(!hit){ const xt=otherSportTeams(name||$('#q').value); if(xt.length){ pendingSearchEnter=false; openOtherTeam(xt[0]); return true; } return false; }
   pendingSearchEnter=false;
   openPlayer(hit, startIdxFor(hit,mkey)); $('#sug').classList.remove('show'); $('#q').blur(); $('#q').value=''; collapseSearch();
   return true;
@@ -2555,14 +2577,19 @@ function openSearchHit(){
 function suggest(q){
   const box=$('#sug'); q=String(q||'').trim();
   if(!q){ pendingSearchEnter=false; box.classList.remove('show'); box.innerHTML=''; return; }
-  if(!players.length){ box.innerHTML=`<div class="si"><span class="nm dim">Loading ${esc(SPORTS[sportKey].label)} players… "${esc(q)}" will show up here as soon as it's in</span></div>`; box.classList.add('show'); return; }
+  teamIdxWarm();
+  if(!players.length && !otherSportTeams(parseSearchQuery(q).name||q).length){ box.innerHTML=`<div class="si"><span class="nm dim">Loading ${esc(SPORTS[sportKey].label)} players… "${esc(q)}" will show up here as soon as it's in</span></div>`; box.classList.add('show'); return; }
   const q1=parseSearchQuery(q); const name=q1.name, mkey=q1.mkey||curMkeyNow();
   const qq=name||q, teamHit=p=>{ if(!p.isTeam) return false; if(nameMatches(p.name,qq)) return true; const f=fixtures.find(x=>x.id===p.fixtureId), c=f&&(p.teamSide==='home'?f.home:p.teamSide==='away'?f.away:null);
     return !!c && normName(c.ab||'')===normName(qq); };
   const hits=players.filter(p=>!fixtureIsLive(p.fixtureId) && (p.isTeam ? teamHit(p) : nameMatches(p.name,qq))).sort((a,b)=>(b.isTeam?1:0)-(a.isTeam?1:0)).slice(0,12);
+  const xt=otherSportTeams(qq), nTeam=hits.filter(p=>p.isTeam).length;
+  const xtHtml=xt.map((h,i)=>{ const o=h.side==='home'?h.f.away:h.f.home; return `<div class="si" data-x="${i}"><span class="nm">${h.team.logo?`<img class="stl" src="${esc(h.team.logo)}" alt="">`:''}${esc(titleCase(h.team.name))} <span class="xsp">${TAB_ICON[h.sk]||''} ${esc(SPORTS[h.sk].label)}</span></span><span class="g">${h.side==='home'?'vs':'@'} ${esc(o.ab||o.name)} ${etDay(h.f.start)} ${etTime(h.f.start)}</span></div>`; }).join('');
+  if(!hits.length && xt.length){ box.innerHTML=xtHtml; box.querySelectorAll('.si[data-x]').forEach(el=>{ el.addEventListener('mousedown',ev=>ev.preventDefault()); el.addEventListener('click',ev=>{ ev.preventDefault(); openOtherTeam(xt[+el.dataset.x]); }); }); box.classList.add('show'); return; }
   if(!hits.length){ box.innerHTML=`<div class="si"><span class="nm dim">${loadedAt?`No ${SPORTS[sportKey].ml?'fighter':'player'} matches "${esc(q)}"`:`Still loading… no match for "${esc(q)}" yet`}</span></div>`; box.classList.add('show'); return; }
   const mhit = mkey ? `<span class="mhit">→ ${esc(marketLabel(sportKey,mkey))}</span> ` : '';
-  box.innerHTML=hits.map((p,i)=>{ const f=fixtures.find(x=>x.id===p.fixtureId); const lg=teamLogoFor(p); return `<div class="si" data-i="${i}"><span class="nm">${lg?`<img class="stl" src="${esc(lg)}" alt="">`:''}${esc(titleCase(p.name))} ${injPill(p)}</span><span class="g">${mhit}${f?(SPORTS[sportKey].ml?`${esc(f.card)} · ${etDay(f.start)}`:`${esc(f.away.ab)}@${esc(f.home.ab)} ${etDay(f.start)} ${etTime(f.start)}`):''}</span></div>`; }).join('');
+  box.innerHTML=hits.map((p,i)=>{ const f=fixtures.find(x=>x.id===p.fixtureId); const lg=teamLogoFor(p); return (i===nTeam?xtHtml:'')+`<div class="si" data-i="${i}"><span class="nm">${lg?`<img class="stl" src="${esc(lg)}" alt="">`:''}${esc(titleCase(p.name))} ${injPill(p)}</span><span class="g">${mhit}${f?(SPORTS[sportKey].ml?`${esc(f.card)} · ${etDay(f.start)}`:`${esc(f.away.ab)}@${esc(f.home.ab)} ${etDay(f.start)} ${etTime(f.start)}`):''}</span></div>`; }).join('')+(nTeam>=hits.length?xtHtml:'');
+  box.querySelectorAll('.si[data-x]').forEach(el=>{ el.addEventListener('mousedown',ev=>ev.preventDefault()); el.addEventListener('click',ev=>{ ev.preventDefault(); openOtherTeam(xt[+el.dataset.x]); }); });
   box.querySelectorAll('.si[data-i]').forEach(el=>{ let picked=false; const pick=ev=>{ if(picked) return; picked=true; ev.preventDefault(); el.classList.add('hot'); const p=hits[+el.dataset.i]; openPlayer(p, startIdxFor(p,mkey)); box.classList.remove('show'); $('#q').value=''; $('#q').blur(); collapseSearch(); };
     // a tap (not a scroll of the list): pick on finger-up if it barely moved
     let y0=null; el.addEventListener('touchstart',ev=>{ y0=ev.touches[0].clientY; },{passive:true});
@@ -3607,10 +3634,11 @@ function marketCardHtml(p, mkey){
   const isSingle = nowRows.length ? !nowRows.some(o=>sideOf(o)!=='single') : !(ls && ls.length>1);
   const line = nowLine;
   const CHEV = d => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="${d<0?'M15 5l-7 7 7 7':'M9 5l7 7-7 7'}"/></svg>`;
-  const stp = isSingle ? '' : `<button class="stp" data-step="-1" data-ctx="${ctx}" aria-label="Lower line"${ls&&at===0?' disabled':''}>${CHEV(-1)}</button>`;
-  const stpR = isSingle ? '' : `<button class="stp" data-step="1" data-ctx="${ctx}" aria-label="Higher line"${ls&&at===ls.length-1?' disabled':''}>${CHEV(1)}</button>`;
+  const steps = !isSingle || mkey==='spread';   // spread is one bet per team, but it still has alt lines
+  const stp = !steps ? '' : `<button class="stp" data-step="-1" data-ctx="${ctx}" aria-label="Lower line"${ls&&at===0?' disabled':''}>${CHEV(-1)}</button>`;
+  const stpR = !steps ? '' : `<button class="stp" data-step="1" data-ctx="${ctx}" aria-label="Higher line"${ls&&at===ls.length-1?' disabled':''}>${CHEV(1)}</button>`;
   const bookCount = new Set(nowRows.map(o=>canonBook(o.sportsbook))).size;
-  const tag = (isSingle || sel==null || (mainLine!=null && Number(sel)===Number(mainLine))) ? '' : (mainLine!=null ? `<button class="lnback" data-reset="${ctx}">↺ main ${mainLine}</button>` : '');
+  const tag = (!steps || sel==null || (mainLine!=null && Number(sel)===Number(mainLine))) ? '' : (mainLine!=null ? `<button class="lnback" data-reset="${ctx}">↺ main ${mainLine}</button>` : '');
   const was = opLine!=null && nowLine!=null && opLine!==nowLine ? `<span class="was">from ${opLine}</span>` : '';
   const note = isSingle ? '' : moveNote(nowRows, opRows, nowLine, opLine);
   const body = nowRows.length ? boardHtml(nowRows,p,mkey,ctx,nowLine,pt,false) : `<div class="bempty">No shop is posting ${nowLine}.</div>`;
@@ -7021,13 +7049,17 @@ function renderTabs(){
     if(b.dataset.k==='__injuries'){ openInjuries(); return; }
     if(b.dataset.k==='__parlay'){ openParlay(); return; }
     if(b.dataset.k==='__news'){ openNews(); return; }
+    switchSport(b.dataset.k); })); }
+function switchSport(k, then){
     clearInterval(trackerTimer); viewMode='sport'; $('.sw').style.display='';
-    const same=b.dataset.k===sportKey && mainRows.length;
-    sportKey=b.dataset.k; LS.set('props_sport',sportKey); current=null; renderTabs();
-    if(same){ renderSlate(); return; }
-    mainRows=[]; players=[]; loadedAt=0; $('#view').innerHTML=loadingHtml(SPORTS[sportKey].label); suggest($('#q').value);   // search stays open + keeps what you typed
+    const same=k===sportKey && mainRows.length;
+    sportKey=k; LS.set('props_sport',sportKey); current=null; renderTabs();
+    if(same){ if(then) then(); else renderSlate(); return; }
+    mainRows=[]; players=[]; loadedAt=0; $('#view').innerHTML=loadingHtml(SPORTS[sportKey].label); if(!then) suggest($('#q').value);   // search stays open + keeps what you typed
     // not forced: today's cached copy of this sport shows instantly, then refreshes in place
-    loadSport(false).then(()=>{ if(!current) renderSlate(); }); })); }
+    let done=false; const go=()=>{ if(done || sportKey!==k) return; if(then && players.length && then()) done=true; };
+    if(then){ const iv=setInterval(()=>{ go(); if(done||sportKey!==k) clearInterval(iv); }, 250); setTimeout(()=>clearInterval(iv), 60e3); }
+    loadSport(false).then(()=>{ if(sportKey!==k) return; if(then){ go(); if(!done && !current) renderSlate(); } else if(!current) renderSlate(); }); }
 $('#q').addEventListener('input',e=>{ if(pkFromSearch(e.target.value)) return; suggest(e.target.value); });
 $('#q').addEventListener('paste',e=>{ const t=(e.clipboardData||window.clipboardData)?.getData('text')||''; if(PICK_RE.test(pkNorm(t))){ e.preventDefault(); pkFromSearch(t); } });
 $('#q').addEventListener('focus',e=>suggest(e.target.value));
@@ -7048,7 +7080,7 @@ $('#mode5Toggle').addEventListener('click',()=>{
   if(Date.now()-(window._m5At||0)<350) return; window._m5At=Date.now();
   // My books <-> NV·PX·FD (Paste books only comes from pasting a bet)
   const prevMode=bookMode; bookMode=bookMode===0?2:0; LS.set('props_nba5', bookMode?String(bookMode):''); syncMode5Btn();
-  toast(bookMode===1?'NBA: Novig · PX only':bookMode===2?'NBA: Novig · PX · FanDuel · 4Cx · Courtside · Onyx':bookMode===3?'NBA: Paste books (FD · PX · NV · 4Cx · Kalshi · DK · Courtside · Onyx · MGM)':'NBA: all books');
+  toast(bookMode===1?'NBA: Novig · PX only':bookMode===2?'NBA: Novig · PX · FanDuel · 4Cx':bookMode===3?'NBA: Paste books (FD · PX · NV · 4Cx · Kalshi · DK · Courtside · Onyx · MGM)':'NBA: all books');
   if(viewMode!=='sport') return;
   // stay on the market + line you were on (the line is kept per card in selLine)
   if(current){ const bm=bookMode; bookMode=prevMode; const mk=activeMarketKey(current); bookMode=bm; openPlayer(current, startIdxFor(current, mk), true); } else renderSlate();
