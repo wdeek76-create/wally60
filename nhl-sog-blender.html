@@ -1312,6 +1312,39 @@ let modalPos = "";
 const BOOKS = ["FanDuel","DraftKings","Onyx","Props Builder","Fliff","Novig","ProphetX","Bookmaker","Pinnacle","Bet105","Kambi","Caesars","Hard Rock","BetMGM","Other"];
 
 // Use IndexedDB for unlimited bet storage
+// ── IndexedDB key/value store (Totals, model log, solo log) — defined up here so every script block can use it ──
+var _nhltIdb, _nhltIdbReady, _nhltLsWarned;   // var: the model / solo logs use these helpers before this line runs
+function _nhltIdbOpen() {
+  if (_nhltIdbReady) return _nhltIdbReady;
+  _nhltIdbReady = new Promise(res => {
+    try {
+      const r = indexedDB.open("nhl_totals", 1);
+      r.onupgradeneeded = e => { const d = e.target.result; if (!d.objectStoreNames.contains("kv")) d.createObjectStore("kv"); };
+      r.onsuccess = e => { _nhltIdb = e.target.result; res(_nhltIdb); };
+      r.onerror = () => res(null);
+    } catch (e) { res(null); }
+  });
+  return _nhltIdbReady;
+}
+async function _nhltIdbGet(key) {
+  const d = await _nhltIdbOpen(); if (!d) return null;
+  return new Promise(res => { try { const q = d.transaction("kv", "readonly").objectStore("kv").get(key); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); } catch (e) { res(null); } });
+}
+async function _nhltIdbPut(key, val) {
+  const d = await _nhltIdbOpen(); if (!d) return false;
+  return new Promise(res => { try { const tx = d.transaction("kv", "readwrite"); tx.objectStore("kv").put(val, key); tx.oncomplete = () => res(true); tx.onerror = () => res(false); } catch (e) { res(false); } });
+}
+// Model log / solo-source log: same deal — IndexedDB keeps the whole list, localStorage is a backup that may not fit.
+function _nhlLogSave(key, list) {
+  _nhltIdbPut(key, { at: Date.now(), list }).catch(() => {});
+  try { localStorage.setItem(key, JSON.stringify(list)); } catch (e) { console.warn("[NHL] " + key + ": browser storage full — kept in IndexedDB"); }
+}
+function _nhlLogLoad(key, current, apply) {
+  _nhltIdbGet(key).then(st => {
+    if (st && Array.isArray(st.list) && st.list.length >= current().length) { if (JSON.stringify(st.list) !== JSON.stringify(current())) apply(_nhlPbRename(st.list)); }
+    else _nhltIdbPut(key, { at: Date.now(), list: current() }).catch(() => {});   // first run / IndexedDB behind: copy it in
+  }).catch(() => {});
+}
 let db = null;
 
 function initDB() {
@@ -1378,7 +1411,9 @@ function saveBets() {
   // dropping fields (fair, _auto, _psEnsemble, sourceProjs/sourceEvs, etc)
   // that IndexedDB was keeping but localStorage wasn't.
   try {
-    localStorage.setItem("nhl_blender_bets", JSON.stringify(bets));
+    // Backup copy only (IndexedDB below is what loads): settled bets without their bulky price lists, so it fits.
+    const lean = bets.map(b => b.result && b.result !== "pending" ? Object.fromEntries(Object.entries(b).filter(([k]) => !/^(allBooks|liveBooks)$/.test(k))) : b);
+    localStorage.setItem("nhl_blender_bets", JSON.stringify(lean));
   } catch(e) {
     console.warn("localStorage save failed:", e);
   }
@@ -2692,7 +2727,8 @@ function _nhlSoloClearOpen() {
   _nhlSoloSave(); renderNhlSoloTab();
   showNhlToast(`Cleared ${n} open solo line${n === 1 ? "" : "s"}`);
 }
-function _nhlSoloSave() { try { localStorage.setItem("nhl_solo_src_log", JSON.stringify(nhlSoloLog)); } catch (e) { console.warn("[NHL solo] save failed", e); } }
+function _nhlSoloSave() { _nhlLogSave("nhl_solo_src_log", nhlSoloLog); }
+_nhlLogLoad("nhl_solo_src_log", () => nhlSoloLog, v => { nhlSoloLog = v; if (currentTab === "solo") renderNhlSoloTab(); });
 function _nhlSoloCapture(src, results) {
   let added = 0;
   (results || []).forEach(r => {
@@ -2881,7 +2917,8 @@ function renderNhlSoloTab() {
 let nhlModelLog = [];
 try { nhlModelLog = _nhlPbRename(JSON.parse(localStorage.getItem("nhl_model_log") || "[]") || []); } catch (e) { nhlModelLog = []; }
 let _nhlModelRows = null, _nhlModelRunAt = null, _nhlModelBusy = false, _nhlModelGrading = false, _nhlModelPreview = false;
-function _nhlModelSave() { try { localStorage.setItem("nhl_model_log", JSON.stringify(nhlModelLog)); } catch (e) { console.warn("[NHL model] save failed", e); } }
+function _nhlModelSave() { _nhlLogSave("nhl_model_log", nhlModelLog); }
+_nhlLogLoad("nhl_model_log", () => nhlModelLog, v => { nhlModelLog = v; try { if (currentTab === "solo") renderNhlSoloTab(); } catch (e) {} });
 // One source's CSV projection for a player in this game (name, then team if the name is shared).
 function _nhlModelCsvProj(src, name, home, away) {
   const k = nn(name || "");
@@ -7608,17 +7645,47 @@ const NHLT_GAMES_KEY = "nhl_totals_games_v1";   // every game: Saber vs Pinnacle
 const NHLT_MINEV_KEY = "nhl_totals_min_ev";
 const NHLT_ANCHOR_BOOKS = ["Pinnacle", "Props Builder", "FanDuel", "Bet105", "Bookmaker", "BetOnline"]; // books a totals play can be logged at
 let nhltSaber = {}, nhltBets = [], nhltGames = {}, nhltSlate = [], nhltLastScan = null, nhltBusy = false;
+// Storage: IndexedDB holds everything (no ~5 MB cap — graded plays are never dropped). localStorage keeps a lean
+// backup: every play (graded ones without their book lists), Saber + game logs for the last 21 days only.
+const NHLT_AT_KEY = "nhl_totals_saved_at_v1";
+function _nhltLean(days) {
+  const cut = _ymdLocal(new Date(Date.now() - days * 86400000));
+  const keep = o => Object.fromEntries(Object.entries(o || {}).filter(([k, v]) => String((v && v.date) || k).slice(0, 10) >= cut));
+  const bets = nhltBets.map(b => b.result && b.result !== "pending" ? Object.fromEntries(Object.entries(b).filter(([k]) => !/^(allBooks|liveBooks|levels|books)$/.test(k))) : b);
+  return { saber: keep(nhltSaber), games: keep(nhltGames), bets };
+}
 function nhltLoad() {
   try { nhltSaber = JSON.parse(localStorage.getItem(NHLT_SABER_KEY) || "{}"); } catch (e) { nhltSaber = {}; }
   try { nhltBets = _nhlPbRename(JSON.parse(localStorage.getItem(NHLT_BETS_KEY) || "[]")); } catch (e) { nhltBets = []; }
   try { nhltGames = JSON.parse(localStorage.getItem(NHLT_GAMES_KEY) || "{}"); } catch (e) { nhltGames = {}; }
+  // IndexedDB wins when it's newer (or has more plays) — it has everything the localStorage copy couldn't fit.
+  const lsAt = Number(localStorage.getItem(NHLT_AT_KEY) || 0);
+  _nhltIdbGet("state").then(st => {
+    if (st && Array.isArray(st.bets) && ((st.at || 0) > lsAt || st.bets.length > nhltBets.length)) {
+      const ids = new Set(st.bets.map(b => b.id));
+      nhltBets = _nhlPbRename(st.bets.concat(nhltBets.filter(b => !ids.has(b.id))));   // anything only the backup has is kept too
+      nhltSaber = Object.assign({}, nhltSaber, st.saber || {}); nhltGames = Object.assign({}, nhltGames, st.games || {});
+      if (currentTab === "totals") renderNhlTotals();
+    }
+    nhltSave();   // first run: copies everything into IndexedDB
+  }).catch(() => {});
 }
 function nhltSave() {
-  try {
-    localStorage.setItem(NHLT_SABER_KEY, JSON.stringify(nhltSaber));
-    localStorage.setItem(NHLT_BETS_KEY, JSON.stringify(nhltBets));
-    localStorage.setItem(NHLT_GAMES_KEY, JSON.stringify(nhltGames));
-  } catch (e) { console.warn("[NHL totals] save failed", e && e.message); }
+  const at = Date.now();
+  _nhltIdbPut("state", { at, saber: nhltSaber, bets: nhltBets, games: nhltGames }).then(ok => { if (!ok) console.warn("[NHL totals] IndexedDB save failed"); });
+  // Lean localStorage backup: plays first (most important), each key on its own so one full key can't block the rest.
+  const write = (lean) => {
+    let ok = true;
+    [[NHLT_BETS_KEY, lean.bets], [NHLT_GAMES_KEY, lean.games], [NHLT_SABER_KEY, lean.saber]].forEach(([k, v]) => {
+      try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { ok = false; }
+    });
+    try { localStorage.setItem(NHLT_AT_KEY, String(at)); } catch (e) {}
+    return ok;
+  };
+  if (!write(_nhltLean(21)) && !write(_nhltLean(5))) {
+    console.warn("[NHL totals] browser storage is full — totals are saved in IndexedDB only");
+    if (!_nhltLsWarned) { _nhltLsWarned = true; showNhlToast("Browser storage is full — totals are kept in the browser database instead (nothing lost)"); }
+  }
 }
 function nhltMinEv() { const v = parseFloat(localStorage.getItem(NHLT_MINEV_KEY)); return isFinite(v) ? v : 3; }
 
