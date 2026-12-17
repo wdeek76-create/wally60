@@ -4802,6 +4802,7 @@ function renderPending() {
           <div class="period-stats">
             <span class="period-stat">${dp.length} pending</span>
             <span class="period-stat">${dateRisk.toFixed(2)}u at risk</span>
+            <button class="btn sm" onclick="event.stopPropagation();loadPendingBooks('${dateKey}', this)" title="Pull current odds: books at/better than each pick's play-to, with the edge at each">💲 Books</button>
             ${isPast ? `<button class="btn sm primary" onclick="event.stopPropagation();gradeDateFromPending('${dateKey}')">⟳ Auto-grade</button>` : ''}
             <span class="period-toggle">▶</span>
           </div>
@@ -4912,6 +4913,55 @@ function _pickSubline(p) {
   return [p.team ? escHtml(p.team) : '', p.game ? escHtml(p.game) : '', dl ? `<span style="color:var(--text);font-weight:600">${dl}</span>` : '', p.gameTime ? escHtml(p.gameTime) : '']
     .filter(Boolean).join(' · ');
 }
+// ── Books in range on the Pending tab: for each pick, its play-to and every book at/better than it,
+// with the edge at that book. Odds come from the last card / copy / "Books" pull (kept per game).
+// Edge at a price uses the same fair probability as the play-to (play-to = the price where edge is
+// 5%): fair = 1.05 / dec(play-to). Solo-source picks: fair from that source's own edge and price.
+const _ooBooksCache = {}; // game -> { at, rows }
+function _pickFair(p) {
+  const isEns = p.source === 'ensemble' || (Array.isArray(p.ensembleSources) && p.ensembleSources.length) || p.playTo;
+  const pt = isEns ? _ooPlayTo(p) : null; // solo-source pick: its own edge decides (below)
+  if (pt && pt.odds && !isNaN(_ooToDec(pt.odds))) return { fair: 1.05 / _ooToDec(pt.odds), pt: String(pt.odds) };
+  const d = _ooToDec(p.odds), ev = Number(p.ev);
+  if (!d || isNaN(ev)) return null;
+  const fair = (1 + ev / 100) / d;
+  return { fair, pt: _ooFmtPrice(_ooToAm(1.05 / fair)) };
+}
+function _pendingBooksLine(p) {
+  const c = _ooBooksCache[p.game || '']; if (!c || !c.rows || !c.rows.length) return '';
+  const f = _pickFair(p); if (!f) return '';
+  const m = ooMatchProp(p, c.rows);
+  const edge = price => f.fair * _ooToDec(price) - 1;
+  const ok = _collapseClones(m.exact.filter(o => _ooPlayable(o.price, f.pt)));
+  const fmtE = e => (e >= 0 ? '+' : '') + (e * 100).toFixed(1) + '%';
+  const bk = o => {
+    const names = Array.isArray(o.books) && o.books.length ? o.books.join('/') : o.sportsbook;
+    const dep = _ooIsExch(o.sportsbook) ? ooDepthLevels(o, f.pt).reduce((a, l) => a + l.size, 0) : 0;
+    const e = edge(o.price);
+    return `<span style="white-space:nowrap;margin-right:14px"><b>${escHtml(names)}</b> <span class="mono">${_ooFmtPrice(o.price)}</span> <span class="mono ${e >= 0.1 ? 'pos' : ''}" style="${e >= 0.1 ? '' : 'color:var(--text2)'}">${fmtE(e)}</span>${dep ? ` <span class="dim mono">(${_ooFmtUsd(dep)})</span>` : ''}</span>`;
+  };
+  let inner;
+  if (ok.length) inner = ok.map(bk).join('');
+  else if (m.exact.length) { const b = m.exact.slice().sort((a, b) => Number(b.price) - Number(a.price))[0]; inner = `<span class="dim">nothing at or better than play-to · best ${escHtml(b.sportsbook)} <span class="mono">${_ooFmtPrice(b.price)}</span> (${fmtE(edge(b.price))})</span>`; }
+  else inner = `<span class="dim">no book has ${p.side === 'O' ? 'o' : 'u'}${p.line} for this player</span>`;
+  const age = Math.round((Date.now() - c.at) / 60000);
+  return `<tr class="pend-books"><td colspan="11" style="padding:2px 12px 10px;border-top:none;font-size:12px">
+    <span style="color:var(--teal);font-weight:700;margin-right:12px">play to <span class="mono">${escHtml(f.pt)}</span></span>${inner}
+    <span class="dim" style="font-size:10px;margin-left:6px">· ${age < 1 ? 'just now' : age + 'm ago'}</span></td></tr>`;
+}
+async function loadPendingBooks(dateKey, btn) {
+  const dp = props.filter(p => (!p.result || p.result === '') && (p.date || '') === dateKey);
+  const byG = {}; dp.forEach(p => { (byG[p.game || ''] = byG[p.game || ''] || []).push(p); });
+  const orig = btn ? btn.textContent : ''; let n = 0, failed = 0;
+  for (const [g, gp] of Object.entries(byG)) {
+    if (btn) btn.textContent = `Books ${++n}/${Object.keys(byG).length}…`;
+    const ev = _sched.events.find(e => { const mt = _matchupTeams(g); return mt && mt.includes(e.away) && mt.includes(e.home); });
+    try { _ooBooksCache[g] = { at: Date.now(), rows: await ooOddsForGame(ev, gp) }; } catch (e) { failed++; console.warn('[pending] books failed for', g, e.message); }
+  }
+  if (btn) btn.textContent = orig;
+  if (failed) alert(`Couldn't load books for ${failed} game${failed === 1 ? '' : 's'} (see console).`);
+  render();
+}
 function renderPendingTable(arr) {
   const rows = arr.map(p => {
     const sideCls = p.side === 'O' ? 'side-o' : 'side-u';
@@ -4944,7 +4994,7 @@ function renderPendingTable(arr) {
       </td>
       <td><input class="notes-in" type="text" value="${escHtml(p.notes||'')}" oninput="setNotes('${p.id}', this.value)" onblur="flushNotes('${p.id}')"></td>
       <td><button class="qg qg-loss" onclick="deletePick('${p.id}')" title="Delete this pick">🗑</button></td>
-    </tr>`;
+    </tr>${_pendingBooksLine(p)}`;
   }).join('');
   return `<div style="overflow-x:auto"><table class="tbl">
     <thead><tr>
@@ -5522,7 +5572,7 @@ async function copyEnsemble(mode) {
     for (const [g, gp] of Object.entries(byG)) {
       const ev = _sched.events.find(e => { const mt = _matchupTeams(g); return mt && mt.includes(e.away) && mt.includes(e.home); });
       if (bl) bl.textContent = `Fetching odds ${++n}/${Object.keys(byG).length}…`;
-      try { oddsByGame[g] = await ooOddsForGame(ev, gp); } catch (e) { console.warn('[copy] odds failed for', g, e.message); oddsByGame[g] = []; window._ooFetchErrs.push(g + ': ' + e.message); }
+      try { oddsByGame[g] = await ooOddsForGame(ev, gp); _ooBooksCache[g] = { at: Date.now(), rows: oddsByGame[g] }; } catch (e) { console.warn('[copy] odds failed for', g, e.message); oddsByGame[g] = []; window._ooFetchErrs.push(g + ': ' + e.message); }
     }
     if (bl) bl.textContent = blTxt;
   }
@@ -6297,7 +6347,7 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
       const ev = _sched.events.find(e => { const mt = _matchupTeams(g); return mt && mt.includes(e.away) && mt.includes(e.home); });
       evByGame[g] = ev || null;
       setBtn(`Odds ${++n}/${Object.keys(byG).length}…`);
-      try { oddsByGame[g] = await ooOddsForGame(ev, gp); } catch (e) { console.warn('[card] odds failed for', g, e.message); oddsByGame[g] = []; window._ooFetchErrs.push(g + ': ' + e.message); }
+      try { oddsByGame[g] = await ooOddsForGame(ev, gp); _ooBooksCache[g] = { at: Date.now(), rows: oddsByGame[g] }; } catch (e) { console.warn('[card] odds failed for', g, e.message); oddsByGame[g] = []; window._ooFetchErrs.push(g + ': ' + e.message); }
     }
   }
 
