@@ -1182,6 +1182,21 @@ async function smInfo(e){
   catch(err){ smPlayerInfo[pid]=null; }
   return smPlayerInfo[pid];
 }
+// Telegram goes out the moment a play is queued -- it doesn't wait behind other Discord posts, and gives the
+// player info / RotoWire / VIA image at most ~0.7s (whatever's ready goes in; Discord still waits for all of it)
+async function smTgFast(e){
+  e._prep = Promise.all([ SHARP_MAINS.has(e.mk) ? smSharpRefs(e) : null, e.sk==='nba' ? smRwLoad() : null,
+    SHARP_MAINS.has(e.mk) ? null : smInfo(e).then(i=>{ e.info=i; }) ].map(p=>Promise.resolve(p).catch(()=>{})));
+  e._vsP = e.via ? smVsImage(bk2(e), e.via.book).catch(()=>null) : Promise.resolve(null);
+  if(!(tgOn() && (e.tgt||'fanduel')==='fanduel')) return null;
+  const wait = ms => new Promise(r=>setTimeout(r,ms));
+  await Promise.race([e._prep, wait(700)]);
+  const vs = await Promise.race([e._vsP, wait(150).then(()=>null)]);
+  const save=e.info; if(SHARP_MAINS.has(e.mk)) e.info=null; else e.info=e.info??null;
+  const txt=tgText(sharpDiscordPayload(e), e); e.info=save;
+  const tok=await tgSend(txt, vs, TOOK_KB(false));
+  return { tok, txt, vs };
+}
 async function sharpDcPump(){
   if(sharpDcRunning) return; sharpDcRunning=true;
   try{
@@ -1189,19 +1204,18 @@ async function sharpDcPump(){
       const e=sharpDcQ.shift(), name=`${titleCase(e.player)} ${smSideTxt(e.side)}${e.line!=null?' '+e.line:''}`;
       let ok=false, why='';
       const tag = e.tgt==='bet105' ? 'b105 · ' : '';
-      try{ if(SHARP_MAINS.has(e.mk)) await smSharpRefs(e); if(e.sk==='nba') await smRwLoad(); e.info = SHARP_MAINS.has(e.mk) ? null : await smInfo(e); const pl=sharpDiscordPayload(e), rt=roleTag(roleFor(e));
+      try{ const tgP = e._tgP || (e._tgP=smTgFast(e));   // Telegram already went out when the play was queued
+        await e._prep; e.info = SHARP_MAINS.has(e.mk) ? null : (e.info??null); const pl=sharpDiscordPayload(e), rt=roleTag(roleFor(e));
         // same order as the title, then the role tag: "-108 Giannis Antetokounmpo Under 4.5 Rebounds @SM"
         const head=String(pl.embeds?.[0]?.title||'');
         // borrowing play: thumbnail is "target VIA borrowed book" (drawn here, uploaded with the post)
-        const vs = e.via ? await smVsImage(bk2(e), e.via.book).catch(()=>null) : null;
-        const tgTxt = tgText(pl, e);
-        const tgP = tgOn() && (e.tgt||'fanduel')==='fanduel' ? tgSend(tgTxt, vs, TOOK_KB(false)) : null;   // Telegram: same play, same time
+        const vs = await e._vsP;
         if(vs && pl.embeds?.[0]){ pl.embeds[0].thumbnail={ url:'attachment://vs.png' }; pl.files=[{ name:'vs.png', blob:vs }]; }
         if(hookFor(e)) ok=await discordPost({ ...pl, ...rt, content:[head, rt.content].filter(Boolean).join(' ') }, m=>{ why=m; }, hookFor(e));
-        if(tgP){ const tok=await tgP; if(!tok) why=[why, `Telegram: ${tgLastErr}`].filter(Boolean).join(' · '); if(!hookFor(e)) ok=!!tok;
+        const tg=await tgP; if(tg){ const tok=tg.tok; if(!tok) why=[why, `Telegram: ${tgLastErr}`].filter(Boolean).join(' · '); if(!hookFor(e)) ok=!!tok;
           // which Telegram post is this bet -- so a 👍 on it can be tracked (bet it) vs no reaction
-          if(typeof tok==='number') smTgRemember(e, tok, tgTxt, !!vs && tgTxt.length<=1024);
-          if(typeof tok==='number'){ const tb=tracked.find(t=>t.src==='sharp' && !t.final && t.playerKey===e.key && t.fixtureId===e.fx && t.mkey===e.mk && !t.tgMsg); if(tb){ tb.tgMsg=tok; saveTracked(); } } } }catch(err){ why=err.message; }
+          if(typeof tok==='number') smTgRemember(e, tok, tg.txt, !!tg.vs && tg.txt.length<=1024);
+          if(typeof tok==='number'){ const tb=tracked.find(t=>t.src==='sharp' && !t.final && t.playerKey===e.key && t.fixtureId===e.fx && t.mkey===e.mk && !t.tgMsg); if(tb){ tb.tgMsg=tok; saveTracked(); } } } }catch(err){ why=err.message; } finally{ delete e._tgP; }
       if(ok){ dcMarkSent(e); if(e.tgt!=='bet105') fdSentBump(); }
       if(e.sk==='nba'){ const tb=tracked.find(t=>t.src==='sharp' && !t.final && t.playerKey===e.key && t.fixtureId===e.fx && t.mkey===e.mk); const r=smRwFlag(e); if(tb && r && !tb.rw){ tb.rw=r; saveTracked(); } }
       sharpDcNote(ok, ok ? `sent ${tag}${name}` : `FAILED ${tag}${name}: ${why||'?'}`);
@@ -1226,7 +1240,7 @@ const dcAlreadySent = e => dcSentDay().keys.includes(dcDayKey(e));
 function dcMarkSent(e){ const o=dcSentDay(), k=dcDayKey(e); if(!o.keys.includes(k)){ o.keys.push(k); LS.set('sm_dc_day', JSON.stringify(o)); } }
 // NHL goalie saves are never sent
 const SM_NO_SEND = e => e && e.sk==='nhl' && e.mk==='sv';
-function sharpDiscord(e){ try{ if(SM_NO_SEND(e)) return; if(dcAlreadySent(e) || sharpDcQ.some(x=>dcDayKey(x)===dcDayKey(e))) return; if(!sharpDcQ.some(x=>x.k===e.k)) sharpDcQ.push(e); sharpDcPump(); }catch(err){ console.warn('[sharp] discord payload failed', err); toast('Discord post failed: '+err.message); } }
+function sharpDiscord(e){ try{ if(SM_NO_SEND(e)) return; if(dcAlreadySent(e) || sharpDcQ.some(x=>dcDayKey(x)===dcDayKey(e))) return; if(!sharpDcQ.some(x=>x.k===e.k)){ sharpDcQ.push(e); if(!e._tgP) e._tgP=smTgFast(e).catch(()=>null); } sharpDcPump(); }catch(err){ console.warn('[sharp] discord payload failed', err); toast('Discord post failed: '+err.message); } }
 // Full position name ("PF" -> "Power Forward"); combos like "G-F" -> "Guard-Forward"
 const POS_FULL = {
   nba:{ PG:'Point Guard', SG:'Shooting Guard', SF:'Small Forward', PF:'Power Forward', C:'Center', G:'Guard', F:'Forward' },
