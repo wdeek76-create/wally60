@@ -927,6 +927,7 @@ function sharpScan(sk, rows){
       if(SHARP_MAINS.has(mk) && tb==='fanduel') return;        // main lines: bet105 / BetOnline only -- FanDuel is player props only
       if(tb==='betonline' && !SHARP_MAINS.has(mk)) return;      // BetOnline: main lines only
       const soft = own.filter(o=>o._sd===side && at(o) && canonBook(o.sportsbook)===tb).sort((a,b)=>toDec(b.price)-toDec(a.price));
+      if(soft.length){ const k0=`${sk}|${g}|${side}|${line}${tb==='fanduel'?'':'|'+tb}`; smFdNow[k0]={ price:Number(soft[0].price), total:arbLadder(opp, soft[0].price).total, at:Date.now() }; }
       if(!soft.length || !sharpPriceOk(mk, soft[0].price)) return;
       let L = arbLadder(opp, soft[0].price), via=null;
       if(L.all.length){ const h=Math.min(...L.all.map(l=>l.hold)); if(d.best==null || h<d.best) d.best=h; }
@@ -1193,11 +1194,13 @@ async function sharpDcPump(){
         const head=String(pl.embeds?.[0]?.title||'');
         // borrowing play: thumbnail is "target VIA borrowed book" (drawn here, uploaded with the post)
         const vs = e.via ? await smVsImage(bk2(e), e.via.book).catch(()=>null) : null;
-        const tgP = tgOn() && (e.tgt||'fanduel')==='fanduel' ? tgSend(tgText(pl, e), vs, TOOK_KB(false)) : null;   // Telegram: same play, same time
+        const tgTxt = tgText(pl, e);
+        const tgP = tgOn() && (e.tgt||'fanduel')==='fanduel' ? tgSend(tgTxt, vs, TOOK_KB(false)) : null;   // Telegram: same play, same time
         if(vs && pl.embeds?.[0]){ pl.embeds[0].thumbnail={ url:'attachment://vs.png' }; pl.files=[{ name:'vs.png', blob:vs }]; }
         if(hookFor(e)) ok=await discordPost({ ...pl, ...rt, content:[head, rt.content].filter(Boolean).join(' ') }, m=>{ why=m; }, hookFor(e));
         if(tgP){ const tok=await tgP; if(!tok) why=[why, `Telegram: ${tgLastErr}`].filter(Boolean).join(' · '); if(!hookFor(e)) ok=!!tok;
           // which Telegram post is this bet -- so a 👍 on it can be tracked (bet it) vs no reaction
+          if(typeof tok==='number') smTgRemember(e, tok, tgTxt, !!vs && tgTxt.length<=1024);
           if(typeof tok==='number'){ const tb=tracked.find(t=>t.src==='sharp' && !t.final && t.playerKey===e.key && t.fixtureId===e.fx && t.mkey===e.mk && !t.tgMsg); if(tb){ tb.tgMsg=tok; saveTracked(); } } } }catch(err){ why=err.message; }
       if(ok){ dcMarkSent(e); if(e.tgt!=='bet105') fdSentBump(); }
       if(e.sk==='nba'){ const tb=tracked.find(t=>t.src==='sharp' && !t.final && t.playerKey===e.key && t.fixtureId===e.fx && t.mkey===e.mk); const r=smRwFlag(e); if(tb && r && !tb.rw){ tb.rw=r; saveTracked(); } }
@@ -1329,7 +1332,35 @@ function sharpAutoTrack(e, small, bg){
     snapshots:[snap], live:null, actual:null, result:null, open:null, close:null });
   saveTracked();
 }
+// ── Telegram follow-up: when FanDuel's price on a sent play first moves (-102 -> -108) within 5 min of the alert,
+// the alert is edited ONCE with the new price and whether the exchange money still makes it an arb there. ──
+const SM_TG_FOLLOW_MS = 5*60e3;
+const smFdNow = {};   // play key -> { price, total, at } from the latest scan
+const smTgMsgs = (()=>{ try{ const m=JSON.parse(LS.get('sm_tg_msgs','{}'))||{}; const cut=Date.now()-36*3600e3; Object.keys(m).forEach(k=>{ if(!(m[k]?.at>cut)) delete m[k]; }); return m; }catch(e){ return {}; } })();
+const smTgSave = () => LS.set('sm_tg_msgs', JSON.stringify(smTgMsgs));
+function smTgRemember(e, id, text, photo){
+  smTgMsgs[e.k]={ id, text, photo, sk:e.sk, price:Number(e.soft[0].price), min:sharpMinFor(e), start:e.f?.start||null, at:Date.now() }; smTgSave(); }
+async function smTgFollow(sk){
+  if(!tgOn()) return; let ch=false;
+  for(const [k,m] of Object.entries(smTgMsgs)){
+    if(m.sk!==sk) continue;
+    if(Date.now()-m.at>SM_TG_FOLLOW_MS || (m.start && Date.now()>=new Date(m.start).getTime())){ delete smTgMsgs[k]; ch=true; continue; }   // past 5 min / game on: done
+    const now=smFdNow[k]; if(!now || now.at<m.at || Date.now()-now.at>60e3 || now.price===m.price) continue;   // only a price move counts
+    const good=now.total>=m.min;
+    const was = now.price!==m.price ? ` (was ${fmtAm(m.price)})` : '';
+    const upd = good ? `🔄 <b>FD now ${fmtAm(now.price)}</b>${was}\n✅ <b>Still good</b> · ${usd(now.total)} at 0%+ · ${etTime(new Date().toISOString())}`
+                     : `🔄 <b>FD now ${fmtAm(now.price)}</b>${was}\n❌ <b>Not an arb anymore</b>${now.total?` · only ${usd(now.total)} at 0%+`:' · no exchange money at 0%+'} · ${etTime(new Date().toISOString())}`;
+    const lim=m.photo?1024:4096, txt=(m.text.length+upd.length+2>lim ? m.text.slice(0, lim-upd.length-3) : m.text)+'\n\n'+upd;
+    const took=tracked.some(t=>t.tgMsg===m.id && t.reacted);
+    try{ const fd=new FormData(); fd.append('chat_id', tgChat); fd.append('message_id', String(m.id)); fd.append('parse_mode','HTML'); fd.append('reply_markup', JSON.stringify(TOOK_KB(took)));
+      if(m.photo){ fd.append('caption', txt); await tgApi('editMessageCaption', fd); } else { fd.append('text', txt); fd.append('link_preview_options', JSON.stringify({ is_disabled:true })); await tgApi('editMessageText', fd); }
+      delete smTgMsgs[k]; ch=true; }   // one update per alert
+    catch(err){ if(/not found|can't be edited|message to edit|not modified/i.test(err.message)){ delete smTgMsgs[k]; ch=true; } }
+  }
+  if(ch) smTgSave();
+}
 function sharpCheckPings(sk){
+  smTgFollow(sk).catch(()=>{});
   sharpPrimed[sk]=true;
   if(sk==='nba' && Object.values(sharpTape).some(e=>e.sk==='nba' && sharpQual(e) && !sharpLive(e))) smRwLoad();
   let changed=false;
