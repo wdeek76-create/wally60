@@ -3683,19 +3683,24 @@ function ptFor(){ return null; }
 // main line for a market = the line the most sportsbooks are on. Each book gets ONE vote (split if it
 // posts several), so an exchange laddering 5 lines or an Over/Under pair can't outvote the books.
 // It's sticky: the shown line only moves once another line leads it by a full book, so ties, refresh
-// order and one book blinking out for a refresh no longer make it hop back and forth.
-const mainLineMem = {};
-function lineForMarket(p, mkey, rows){
-  const own = !rows; rows = rows || rowsFor(p,mkey,mainRows);
+// order and one book blinking out for a refresh no longer make it hop back and forth. And a new line
+// has to stay the leader for 20s before it's shown -- a one-refresh blip never moves the number.
+const mainLineMem = {}, MAIN_HOLD_MS = 20e3;
+function lineForMarket(p, mkey, rows, memo){
+  const own = !rows || !!memo; rows = rows || rowsFor(p,mkey,mainRows);
   const vote = rs => { const per={}; rs.forEach(o=>{ if(o.points==null) return; const b=canonBook(o.sportsbook); (per[b]=per[b]||new Set()).add(Number(o.points)); });
     const v={}; Object.values(per).forEach(set=>set.forEach(pt=>{ v[pt]=(v[pt]||0)+1/set.size; })); return v; };
   let v=vote(rows.filter(o=>!EXCH.has(canonBook(o.sportsbook)))); if(!Object.keys(v).length) v=vote(rows);
   const ks=Object.keys(v).map(Number); if(!ks.length) return null;
   const fd=rows.filter(o=>canonBook(o.sportsbook)==='fanduel' && o.points!=null).map(o=>Number(o.points));
   const top=Math.max(...ks.map(k=>v[k])), tied=ks.filter(k=>Math.abs(v[k]-top)<1e-9);
-  const memK=`${sportKey}|${p.key}|${mkey}`, prev=own?mainLineMem[memK]:undefined;
+  const now=Date.now(), memK=`${sportKey}|${p.key}|${mkey}`, m0=own?mainLineMem[memK]:null, m=m0 && now-m0.at<120e3 ? m0 : null, prev=m?.line;   // not looked at for 2 min: start fresh
   const pick = prev!=null && v[prev]!=null && top-v[prev]<1-1e-9 ? prev : (tied.find(k=>fd.includes(k)) ?? tied.sort((a,b)=>a-b)[Math.floor((tied.length-1)/2)]);
-  if(own) mainLineMem[memK]=pick; return pick;
+  if(!own) return pick;
+  if(prev==null || pick===prev){ mainLineMem[memK]={ line:pick, at:now }; return pick; }
+  m.at=now; if(m.cand!==pick){ m.cand=pick; m.since=now; }
+  if(now-m.since>=MAIN_HOLD_MS){ mainLineMem[memK]={ line:pick, at:now }; return pick; }
+  return prev;
 }
 function marketCardHtml(p, mkey){
   const ctx=`${p.key}|${mkey}`; const pt=ptFor(p,mkey);
@@ -6593,13 +6598,13 @@ function gameOddsLine(f, hl){   // hl: a team key to highlight (on that team's o
   const away=team('away'), home=team('home');
   const game = players.find(p=>p.isGame && p.fixtureId===f.id && p.marketKeys.has('total'));
   const ok = r => Math.abs(Number(r.price))<10000;
-  const common = rows => { const c={}; rows.forEach(o=>{ if(o.points!=null) c[o.points]=(c[o.points]||0)+1; }); const k=Object.keys(c).sort((a,b)=>c[b]-c[a])[0]; return k==null?null:Number(k); };
+  const common = (rows, p, mk) => p ? lineForMarket(p, mk, rows, true) : (()=>{ const c={}; rows.forEach(o=>{ if(o.points!=null) c[o.points]=(c[o.points]||0)+1; }); const k=Object.keys(c).sort((a,b)=>c[b]-c[a])[0]; return k==null?null:Number(k); })();
   const cell = (p, mk, txt, op) => p && txt ? `<span class="gmcell" data-fk="${esc(p.key)}" data-fmk="${mk}">${txt}${op?`<small class="gmop">op ${op}</small>`:''}</span>` : '<span class="gmcell dim">—</span>';
   // opening number for a cell (only once the page has pulled this game's history)
   const nick=n=>normName(n).split(' ').pop(), isTeamRow=p=>o=>{ const w=normName(cleanSel(o.selection||o.name)); return w===p.key || nick(w)===nick(p.key); };
   const opOf = (p, mk, side) => { if(!hl || !gameOpen[f.id] || !p) return ''; const o=gameOpenOf(f, mk, mk==='total' ? (x=>sideOf(x)===side) : mk==='tt' ? (x=>isTeamRow(p)(x) && sideOf(x)==='over') : isTeamRow(p));
     if(!o) return ''; const v=o.olv, pt=v.points??o.points; return mk==='ml' ? fmtAm(v.price) : mk==='spread' ? `${pt>0?'+':''}${pt}` : `${pt}`; };
-  const spreadTxt = p => { if(!p?.marketKeys.has('spread')) return ''; const rows=rowsFor(p,'spread',mainRows).filter(ok); const ln=common(rows); if(ln==null) return '';
+  const spreadTxt = p => { if(!p?.marketKeys.has('spread')) return ''; const rows=rowsFor(p,'spread',mainRows).filter(ok); const ln=common(rows,p,'spread'); if(ln==null) return '';
     const b=bestFirst(rows.filter(o=>Number(o.points)===ln))[0]; return `<b>${ln>0?'+':''}${ln}</b> ${b?fmtAm(b.price):''}`; };
   const mlTxt = p => { if(!p?.marketKeys.has('ml')) return ''; const b=bestFirst(rowsFor(p,'ml',mainRows).filter(ok))[0]; return b?`<b>${fmtAm(b.price)}</b>`:''; };
   const totTxt = side => { if(!game) return ''; const line=lineForMarket(game,'total'); if(line==null) return '';
