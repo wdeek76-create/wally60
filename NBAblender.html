@@ -27437,7 +27437,7 @@ function saveQuickAdd() {
 }
 // Every load: a pick that went out (Nick, Discord or a card) and lost its Tracker twin gets one back, in either model's log. Idempotent (the push dedupes).
 // A pick that went out anywhere (a card, Nick, Salt, Discord) is an official bet: nothing automatic may take it out of the log or the Tracker.
-function _mWasSent(b) { return !!(b && (b.cardAt || b.nickOdds != null || b.discordSent || b.saltSent || b.saltAt || b.nickAt)); }
+function _mWasSent(b) { return !!(b && (b.manual || b.cardAt || b.nickOdds != null || b.discordSent || b.saltSent || b.saltAt || b.nickAt)); }
 // REMOVAL HISTORY: every time a pick leaves a model's log or its Tracker copy is deleted, what did it and why is kept (last 150, this browser).
 const DROP_AUDIT_KEY = "nba_drop_audit_v1";
 function _mAudit(by, list, why) {
@@ -27456,6 +27456,7 @@ function morningShowRemoved() {
 }
 function _mSentToTracker() {
   if (!_big.ready) return;
+  try { _mFixDatedNames(); } catch (e) {}
   const d = localYMD(new Date()); let t = 0; const was = MORNING_TAG;
   Object.values(MORNING_PROFILES).forEach(pr => {
     let log; const live = pr.tag === MORNING_TAG; try { log = live ? morningBets : ((_mProfState[pr.tag] && _mProfState[pr.tag].morningBets) || JSON.parse(localStorage.getItem(pr.keys.bets) || "[]") || []); } catch (e) { log = []; }
@@ -27487,29 +27488,87 @@ function morningManualLog() {
   const ta = document.getElementById("morning-manual"); const raw = ta ? ta.value : ""; if (!raw.trim()) { showToast("Paste a pick first"); return; }
   const STATS = { PTS: "PTS", POINTS: "PTS", REB: "REB", REBOUNDS: "REB", AST: "AST", ASSISTS: "AST", "3PM": "3PM", THREES: "3PM", "3PT": "3PM", PRA: "PRA", PR: "PR", PA: "PA", RA: "RA", STL: "STL", BLK: "BLK", SB: "SB", TOV: "TOV" };
   let d = localYMD(new Date()); const slate = (typeof _lineupGamesLoad === "function" && _lineupGamesLoad()) || [];
-  let n = 0; const bad = [];
+  let n = 0, fixed = 0; const bad = []; try { _mFixDatedNames(); } catch (e) {}
   // a date line ("12/12", "12/12/2026", "2026-12-12", "yesterday", "today") sets the game date for every pick under it until the next date line
   const dateLine = l => { const t = l.trim().toLowerCase(); if (t === "today") return localYMD(new Date()); if (t === "yesterday") { const y = new Date(); y.setDate(y.getDate() - 1); return localYMD(y); }
     let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/); if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
     m = t.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?:?$/); if (m) { let y = m[3] ? (m[3].length === 2 ? 2000 + +m[3] : +m[3]) : new Date().getFullYear(); if (!m[3] && +m[1] > new Date().getMonth() + 1) y--; return `${y}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}`; } return null; };
+  const STAT2 = Object.assign({}, STATS, { PT: "PTS", POINT: "PTS", P: "PTS", REBS: "REB", REBOUND: "REB", BOARDS: "REB", R: "REB", ASTS: "AST", ASSIST: "AST", A: "AST", "3S": "3PM", "3": "3PM", "3PTM": "3PM", THREE: "3PM", TREYS: "3PM", "3PTS": "3PM", "PTS+REB+AST": "PRA", "P+R+A": "PRA", "PTS+REB": "PR", "P+R": "PR", "PTS+AST": "PA", "P+A": "PA", "REB+AST": "RA", "R+A": "RA", STEALS: "STL", STEAL: "STL", BLOCKS: "BLK", BLOCK: "BLK", "STL+BLK": "SB", "S+B": "SB", TO: "TOV", TURNOVERS: "TOV" });
+  const info = [];
   raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean).forEach(line => {
     const dl = dateLine(line); if (dl) { d = dl; return; }
-    const m = line.match(/^(.+?)\s+([ouOU])\s*(\d+(?:\.\d+)?)\s+([A-Za-z0-9]+)(?:\s+([+-]?\d{3,4}))?(?:\s+(.+))?$/);
-    const stat = m && STATS[String(m[4]).toUpperCase()];
-    if (!m || !stat) { bad.push(line); return; }
-    const player = m[1].trim(), ou = m[2].toLowerCase() === "o" ? "over" : "under", lineV = Number(m[3]), odds = m[5] != null ? parseInt(m[5], 10) : -110, book = (m[6] || "").trim();
+    // Anything goes, in any order: "12/20 Cedric coward u21.5 Pts -128 Pb", "cedric coward under 21.5 points pb -128", "Coward 21.5u pts".
+    // The date can sit on the pick's own line; the name is whatever is left over before the bet, the book whatever is left after it.
+    let toks = line.replace(/[,;|]+/g, " ").split(/\s+/).filter(Boolean), lineDate = null, ou = null, lineV = null, stat = null, odds = null, first = -1;
+    const used = toks.map(() => false), mark = i => { used[i] = true; if (first < 0 || i < first) first = i; };
+    toks.forEach((t, i) => { if (lineDate) return; const dd = dateLine(t.replace(/[:\-]+$/, "")); if (dd) { lineDate = dd; used[i] = true; } });
+    toks.forEach((t, i) => { if (used[i]) return; const T = t.toUpperCase(); let m;
+      if (odds == null && /^[+-]\d{3,4}$/.test(t)) { odds = parseInt(t, 10); mark(i); return; }
+      if (odds == null && /^(EVEN|EV)$/.test(T)) { odds = 100; mark(i); return; }
+      if (ou == null && (m = T.match(/^(O|U|OVER|UNDER)(\d+(?:\.\d+)?)([A-Z0-9+]*)$/))) { ou = m[1][0] === "O" ? "over" : "under"; lineV = Number(m[2]); if (m[3] && STAT2[m[3]] && !stat) stat = STAT2[m[3]]; mark(i); return; }
+      if (ou == null && (m = T.match(/^(\d+(?:\.\d+)?)(O|U|OVER|UNDER)$/))) { ou = m[2][0] === "O" ? "over" : "under"; lineV = Number(m[1]); mark(i); return; }
+      if (ou == null && /^(O|U|OVER|UNDER)$/.test(T) && toks[i + 1] && /^\d+(?:\.\d+)?$/.test(toks[i + 1]) && !used[i + 1]) { ou = T[0] === "O" ? "over" : "under"; lineV = Number(toks[i + 1]); mark(i); used[i + 1] = true; return; }
+      if (!stat && first >= 0 && STAT2[T]) { stat = STAT2[T]; mark(i); return; }
+      if (!stat && STAT2[T] && T.length > 1 && i > 0) { stat = STAT2[T]; mark(i); return; } });
+    const why = !ou ? "no over/under + line (like u21.5)" : !stat ? "no stat (pts, reb, ast, 3pm, pra\u2026)" : null;
+    let nameT = toks.filter((t, i) => !used[i] && i < first), bookT = toks.filter((t, i) => !used[i] && i > first);
+    if (!why && !nameT.length && bookT.length) { const isBook = t => !!BOOK_ALIASES[t.toLowerCase().replace(/[^a-z0-9]/g, "")]; nameT = bookT.filter(t => !isBook(t)); bookT = bookT.filter(isBook); }
+    if (why || !nameT.length) { bad.push(line); info.push(`\u2717 ${line} \u2014 ${why || "no player name"}`); return; }
+    const typed = nameT.join(" "), player = _mCanonName(typed), bookRaw = bookT.join(" ").trim(), book = bookRaw ? (normBook(bookRaw) || bookRaw) : "";
+    if (odds == null) odds = -110;
+    const dUse = lineDate || d;
     const team = _mTeamFor(player) || "", tk = normTeamAbbr(team) || team;
-    const isToday = d === localYMD(new Date());
+    const isToday = dUse === localYMD(new Date());
     const g = isToday ? slate.find(x => x.away === tk || x.home === tk) : null, game = g ? `${g.away} @ ${g.home}` : (team ? team : ""), gameTime = g && g.at ? _gameClock(g.at) : "";
-    const r = { player, team, game, gameTime, gameDateIso: d, stat, ou, line: lineV, odds, book, ev: null, minEv: null, fairProb: null, fairOdds: null, sourcePrices: book ? [{ src: "manual", book, odds, ev: null }] : [], sourceProjs: {}, sourceEvs: {}, sourceFairs: {}, sourcesAgreed: [], qualCount: 0, requiredQual: 0, manual: true };
-    if (_mAlreadyLogged(r)) { bad.push(line + " (already logged)"); return; }
+    const r = { player, team, game, gameTime, gameDateIso: dUse, stat, ou, line: lineV, odds, book, ev: null, minEv: null, fairProb: null, fairOdds: null, sourcePrices: book ? [{ src: "manual", book, odds, ev: null }] : [], sourceProjs: {}, sourceEvs: {}, sourceFairs: {}, sourcesAgreed: [], qualCount: 0, requiredQual: 0, manual: true };
+    const tag = `${player} ${ou === "over" ? "o" : "u"}${lineV} ${stat} ${odds > 0 ? "+" : ""}${odds}${book ? " " + book : ""} \u00b7 ${dUse.slice(5).replace("-", "/")}`;
+    if (_mAlreadyLogged(r)) {
+      // already in the log: never a dead end. Same bet with no Tracker copy gets one now; a different line/side on the same prop is said out loud.
+      const ex = morningBets.find(b => _mLoggedKey(b) === _mLoggedKey(r));
+      if (ex && Number(ex.line) === lineV && ex.ou === ou) {
+        const had = ex.trackerId != null && bets.some(x => x && String(x.id) === String(ex.trackerId));
+        if (had) { info.push(`= ${tag} \u2014 already in the log and the Tracker`); return; }
+        ex.manual = true; delete ex.trackerId; let ok = false; try { ok = _mPushTracker(ex, true); } catch (e) {}
+        const tb = ok && bets.find(x => x && String(x.id) === String(ex.trackerId));
+        if (tb) { tb.sentKeep = true; if (ex.result && ex.result !== "pending") { tb.result = ex.result; if (ex.actual != null) tb.actual = ex.actual; tb.gradedAt = ex.gradedAt || Date.now(); } n++; fixed++; info.push(`\u2713 ${tag} \u2014 was in the log, now in the Tracker too`); }
+        else { ex.manual = true; info.push(`= ${tag} \u2014 already in the log; the Tracker already has this bet`); }
+        return;
+      }
+      bad.push(line); info.push(`\u2717 ${tag} \u2014 already logged that day as ${ex ? (ex.ou === "over" ? "o" : "u") + ex.line : "another line"} (remove that one first)`); return;
+    }
     const s0 = calcStake(odds) || { stake: 1, toWin: 1, type: "dog" };
-    morningBets.unshift({ id: Date.now() + Math.floor(Math.random() * 100000), gameDate: d, loggedAt: new Date().toISOString(), player, team, game, gameTime, sourcePrices: r.sourcePrices, stat, ou, line: lineV, odds, book: book || "PropShop", fairOdds: null, fairProb: null, ev: null, anchorEv: null, minEv: null, proj: null, anchorSrc: null, sourceProjs: {}, sourceEvs: {}, sourceFairs: {}, sourcesAgreed: [], qualCount: 0, requiredQual: 0, stake: s0.stake, toWin: s0.toWin, result: "pending", actual: null, manual: true });
-    n++;
+    morningBets.unshift({ id: Date.now() + Math.floor(Math.random() * 100000), gameDate: dUse, loggedAt: new Date().toISOString(), player, team, game, gameTime, sourcePrices: r.sourcePrices, stat, ou, line: lineV, odds, book: book || "PropShop", fairOdds: null, fairProb: null, ev: null, anchorEv: null, minEv: null, proj: null, anchorSrc: null, sourceProjs: {}, sourceEvs: {}, sourceFairs: {}, sourcesAgreed: [], qualCount: 0, requiredQual: 0, stake: s0.stake, toWin: s0.toWin, result: "pending", actual: null, manual: true });
+    n++; info.push(`\u2713 ${tag}${team ? "" : " \u2014 name not on today's files, logged as typed"}`);
   });
-  if (n) { let t = 0; morningBets.filter(b => b.manual && !b.trackerId).forEach(b => { try { if (_mPushTracker(b, true)) t++; } catch (e) {} }); if (t) { try { saveBets(); } catch (e) {} } saveMorningBets(); if (ta) ta.value = bad.join("\n"); }
+  if (n) { let t = 0; morningBets.filter(b => b.manual && !b.trackerId).forEach(b => { try { if (_mPushTracker(b, true)) t++; } catch (e) {} }); if (t || fixed) { try { saveBets(); } catch (e) {} } saveMorningBets(); }
+  if (ta) ta.value = bad.join("\n");
   showToast(`${n} logged + in the Tracker${bad.length ? ` \u00b7 ${bad.length} not read (left in the box)` : ""}`);
+  window._mManualInfo = info;
   if (n) morningResolveUnbooked().then(() => renderMorning()).catch(() => renderMorning()); else renderMorning();
+}
+// The spelling the rest of the page already uses for a typed name ("cedric coward" -> "Cedric Coward"): today's files first, then anything logged before.
+// Older manual adds typed as "12/20 Cedric coward u21.5 ..." were logged for the day they were typed with the date stuck in the name.
+// Put each one on its real date under the real name (log + Tracker copy); if that bet is already there, the bad copy just goes.
+function _mFixDatedNames() {
+  let n = 0; const rx = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?[:\-]?\s+(.+)$/;
+  morningBets.slice().forEach(b => { const m = b && b.manual && String(b.player || "").match(rx); if (!m) return;
+    let y = m[3] ? (m[3].length === 2 ? 2000 + +m[3] : +m[3]) : new Date(b.loggedAt || Date.now()).getFullYear(); const lm = new Date(b.loggedAt || Date.now()).getMonth() + 1; if (!m[3] && +m[1] > lm) y--;
+    const d = `${y}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}`, player = _mCanonName(m[4]);
+    const tb = bets.find(x => x && (String(x.morningId) === String(b.id) || (b.trackerId != null && String(x.id) === String(b.trackerId))));
+    const twin = morningBets.find(x => x !== b && resolveNorm(x.player || "") === resolveNorm(player) && x.stat === b.stat && x.gameDate === d);
+    if (twin) { morningBets = morningBets.filter(x => x !== b); if (tb) bets = bets.filter(x => x !== tb); }
+    else { b.player = player; b.gameDate = d; b.team = _mTeamFor(player) || b.team; b.game = b.team || ""; b.gameTime = ""; if (b.result === "void") { b.result = "pending"; b.actual = null; }
+      if (tb) { tb.player = player; tb.gameDate = d; tb.date = d; tb.sentKeep = true; if (tb.result === "void") tb.result = "pending"; } }
+    n++; });
+  if (n) { try { saveMorningBets(); } catch (e) {} try { saveBets(); } catch (e) {} }
+  return n;
+}
+function _mCanonName(typed) {
+  const k = resolveNorm(typed || ""); if (!k) return typed;
+  try { if (typeof merged !== "undefined" && merged) { const r = merged.find(x => resolveNorm(x.rawName) === k); if (r && r.rawName) return r.rawName; } } catch (e) {}
+  try { for (const sl of (typeof slots !== "undefined" ? slots : [])) { const p = sl && sl.players && sl.players.find(x => x.norm === k || resolveNorm(x.name || x.rawName || "") === k); if (p && (p.name || p.rawName)) return p.name || p.rawName; } } catch (e) {}
+  const prev = morningBets.concat(bets).find(b => b && b.player && !/\d/.test(b.player) && resolveNorm(b.player) === k); if (prev) return prev.player;
+  return String(typed).trim().split(/\s+/).map(w => /^(jr|sr)\.?$/i.test(w) ? w[0].toUpperCase() + "r." : /^(ii|iii|iv)$/i.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
 }
 function morningAutoLog() {
   if (!morningNewsLoadedAt()) return 0;   // never auto-log blind — today's RW news has to be in
@@ -28070,8 +28129,9 @@ function renderMorning() {
         : `<span onclick="morningPickSlot('${k}','${st}')" title="${_mSrc(k).label} ${MORNING_STAT_LABEL[st]}: not pasted yet" style="cursor:pointer;text-align:center;color:#3a414b;">○</span>`).join("");
     }).join("") + `</div>`;
   const manualPanel = `<div style="${card}"><div style="font-size:13px;font-weight:800;color:#d4dae3;letter-spacing:1px;text-transform:uppercase;">Manual log</div>
-    <div style="font-size:10px;color:#a8b0bb;margin-top:2px;">One pick per line: <span style="font-family:'JetBrains Mono',monospace;color:#7dd3fc;">Michael Porter Jr. u21.5 PTS -110 FanDuel</span> (odds and book optional). A date line on its own (<span style="font-family:'JetBrains Mono',monospace;color:#7dd3fc;">12/12</span> or <span style="font-family:'JetBrains Mono',monospace;color:#7dd3fc;">yesterday</span>) sets the game date for every pick under it. Logged into this model like a cleared pick, kept on the cards, no play-to until the live refresh prices it.</div>
-    <div style="display:flex;gap:8px;margin-top:6px;align-items:flex-start;"><textarea id="morning-manual" spellcheck="false" placeholder="Max Strus o1.5 AST -120 FanDuel\nKel'el Ware o7.5 PTS" style="flex:1;height:52px;background:#050507;border:1px solid #1a1d22;border-radius:6px;padding:6px 8px;color:#e2e8f0;font-family:'JetBrains Mono','Menlo',monospace;font-size:11px;outline:none;resize:vertical;"></textarea><button onclick="morningManualLog()" style="background:#c4b5fd;border:none;color:#050507;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:800;cursor:pointer;white-space:nowrap;">LOG THESE</button></div></div>`;
+    <div style="font-size:10px;color:#a8b0bb;margin-top:2px;">Type it however, then hit <b style="color:#d4dae3;">Enter</b>: <span style="font-family:'JetBrains Mono',monospace;color:#7dd3fc;">12/20 cedric coward u21.5 pts -128 pb</span>. Date, odds and book are optional and can go anywhere (no date = today, no odds = -110). Several picks: one per line (Shift+Enter for a new line). Goes into this model's log and the Tracker.</div>
+    <div style="display:flex;gap:8px;margin-top:6px;align-items:flex-start;"><textarea id="morning-manual" spellcheck="false" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();morningManualLog();}" placeholder="12/20 cedric coward u21.5 pts -128 pb" style="flex:1;height:52px;background:#050507;border:1px solid #1a1d22;border-radius:6px;padding:6px 8px;color:#e2e8f0;font-family:'JetBrains Mono','Menlo',monospace;font-size:14px;outline:none;resize:vertical;"></textarea><button onclick="morningManualLog()" style="background:#c4b5fd;border:none;color:#050507;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:800;cursor:pointer;white-space:nowrap;">LOG THESE</button></div>
+    <div id="morning-manual-status" style="margin-top:6px;font-family:'JetBrains Mono','Menlo',monospace;font-size:12px;line-height:1.5;">${(window._mManualInfo || []).map(t => `<div style="color:${t[0] === "\u2713" ? "#86efac" : t[0] === "=" ? "#a8b0bb" : "#fca5a5"};">${escapeHtmlBasic(t)}</div>`).join("")}</div></div>`;
   const myBetsPanel = (() => { const my = morningMyBetsLoad();
     const chip = (r, i) => { const over = r.ou === "over", c = over ? "#4ade80" : "#f87171", team = r.team || _mTeamFor(r.player) || "", logoU = team && typeof teamLogoUrl === "function" ? teamLogoUrl(team) : "";
       return `<div style="display:inline-flex;align-items:center;gap:9px;background:#0a0b0e;border:1px solid #1a1d22;border-left:3px solid ${c};border-radius:10px;padding:6px 10px 6px 8px;">${tableHeadshotHtml(r.player, 30)}<div style="line-height:1.15;"><div style="font-size:12px;font-weight:800;color:#fff;white-space:nowrap;display:flex;align-items:center;gap:5px;">${_mEsc(displayPlayerName(r.player))}${logoU ? `<img src="${logoU}" alt="" style="width:14px;height:14px;object-fit:contain;" onerror="this.remove()"/>` : ""}<span style="font-size:10px;color:#7dd3fc;font-weight:700;">${_mEsc(team)}</span></div><div style="font-family:'JetBrains Mono','Menlo',monospace;font-size:12px;white-space:nowrap;"><b style="color:${c};">${over ? "O" : "U"} ${r.line}</b> <span style="color:#d4dae3;font-weight:700;">${_mEsc(r.stat)}</span></div></div><button onclick="morningMyBetsRemove(${i})" title="Remove" style="background:transparent;border:none;color:#525a64;font-size:14px;cursor:pointer;padding:0 2px;line-height:1;">\u2715</button></div>`; };
