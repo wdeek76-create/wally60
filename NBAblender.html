@@ -27497,6 +27497,11 @@ function morningManualLog() {
   const info = [];
   raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean).forEach(line => {
     const dl = dateLine(line); if (dl) { d = dl; return; }
+    const hd = line.match(/^(\d{4}-\d{2}-\d{2}):\s/); if (hd) { d = hd[1]; return; }
+    if (/^(NBA\s|WTD:|MTD:|YTD:|CLV:)/i.test(line)) return;
+    let graded = null;
+    const rc = line.match(/^(.+?)\s*\(([A-Za-z]{2,4})\):\s*([ouOU])\s*(\d+(?:\.\d+)?)\s+([A-Za-z0-9+]+)\s+([+-]\d{3,4})(?:\s+(WIN|LOSS|PUSH|VOID))?(?:\s*\((\d+(?:\.\d+)?)\))?/);
+    if (rc) { graded = { team: rc[2].toUpperCase(), result: rc[7] ? ({ WIN: "hit", LOSS: "miss", PUSH: "push", VOID: "void" })[rc[7]] : null, actual: rc[8] != null ? Number(rc[8]) : null }; line = `${rc[1]} ${rc[3]}${rc[4]} ${rc[5]} ${rc[6]}`; }
     // Anything goes, in any order: "12/20 Cedric coward u21.5 Pts -128 Pb", "cedric coward under 21.5 points pb -128", "Coward 21.5u pts".
     // The date can sit on the pick's own line; the name is whatever is left over before the bet, the book whatever is left after it.
     let toks = line.replace(/[,;|]+/g, " ").split(/\s+/).filter(Boolean), lineDate = null, ou = null, lineV = null, stat = null, odds = null, first = -1;
@@ -27505,6 +27510,7 @@ function morningManualLog() {
     toks.forEach((t, i) => { if (used[i]) return; const T = t.toUpperCase(); let m;
       if (odds == null && /^[+-]\d{3,4}$/.test(t)) { odds = parseInt(t, 10); mark(i); return; }
       if (odds == null && /^(EVEN|EV)$/.test(T)) { odds = 100; mark(i); return; }
+      if (first >= 0 && /^(WIN|WON|W|HIT|LOSS|LOST|L|MISS|PUSH)$/.test(T) && !(graded && graded.result)) { graded = Object.assign(graded || {}, { result: /^(WIN|WON|W|HIT)$/.test(T) ? "hit" : T === "PUSH" ? "push" : "miss" }); if (graded.actual == null) graded.actual = null; mark(i); return; }
       if (ou == null && (m = T.match(/^(O|U|OVER|UNDER)(\d+(?:\.\d+)?)([A-Z0-9+]*)$/))) { ou = m[1][0] === "O" ? "over" : "under"; lineV = Number(m[2]); if (m[3] && STAT2[m[3]] && !stat) stat = STAT2[m[3]]; mark(i); return; }
       if (ou == null && (m = T.match(/^(\d+(?:\.\d+)?)(O|U|OVER|UNDER)$/))) { ou = m[2][0] === "O" ? "over" : "under"; lineV = Number(m[1]); mark(i); return; }
       if (ou == null && /^(O|U|OVER|UNDER)$/.test(T) && toks[i + 1] && /^\d+(?:\.\d+)?$/.test(toks[i + 1]) && !used[i + 1]) { ou = T[0] === "O" ? "over" : "under"; lineV = Number(toks[i + 1]); mark(i); used[i + 1] = true; return; }
@@ -27517,7 +27523,9 @@ function morningManualLog() {
     const typed = nameT.join(" "), player = _mCanonName(typed), bookRaw = bookT.join(" ").trim(), book = bookRaw ? (normBook(bookRaw) || bookRaw) : "";
     if (odds == null) odds = -110;
     const dUse = lineDate || d;
-    const team = _mTeamFor(player) || "", tk = normTeamAbbr(team) || team;
+    const team = (graded && graded.team) || _mTeamFor(player) || "", tk = normTeamAbbr(team) || team;
+    const gr = graded && graded.result ? graded : null;
+    const setRes = (x) => { if (x && gr && (!x.result || x.result === "pending")) { x.result = gr.result; if (gr.actual != null) x.actual = gr.actual; x.gradedAt = Date.now(); } };
     const isToday = dUse === localYMD(new Date());
     const g = isToday ? slate.find(x => x.away === tk || x.home === tk) : null, game = g ? `${g.away} @ ${g.home}` : (team ? team : ""), gameTime = g && g.at ? _gameClock(g.at) : "";
     const r = { player, team, game, gameTime, gameDateIso: dUse, stat, ou, line: lineV, odds, book, ev: null, minEv: null, fairProb: null, fairOdds: null, sourcePrices: book ? [{ src: "manual", book, odds, ev: null }] : [], sourceProjs: {}, sourceEvs: {}, sourceFairs: {}, sourcesAgreed: [], qualCount: 0, requiredQual: 0, manual: true };
@@ -27527,8 +27535,9 @@ function morningManualLog() {
       const ex = morningBets.find(b => _mLoggedKey(b) === _mLoggedKey(r));
       if (ex && Number(ex.line) === lineV && ex.ou === ou) {
         const had = ex.trackerId != null && bets.some(x => x && String(x.id) === String(ex.trackerId));
-        if (had) { info.push(`= ${tag} \u2014 already in the log and the Tracker`); return; }
-        ex.manual = true; delete ex.trackerId; let ok = false; try { ok = _mPushTracker(ex, true); } catch (e) {}
+        if (had) { const tbx = bets.find(x => x && String(x.id) === String(ex.trackerId)); const o0 = ex.result + "|" + (tbx && tbx.result); setRes(ex); setRes(tbx); if (o0 !== ex.result + "|" + (tbx && tbx.result)) { n++; fixed++; }
+          info.push(`= ${tag} \u2014 already in the log and the Tracker (${tbx ? `Tracker has it on ${tbx.gameDate}, ${String(tbx.result).toUpperCase()}, ${tbx.source || "no model tag"}` : ""})`); return; }
+        ex.manual = true; setRes(ex); delete ex.trackerId; let ok = false; try { ok = _mPushTracker(ex, true); } catch (e) {}
         const tb = ok && bets.find(x => x && String(x.id) === String(ex.trackerId));
         if (tb) { tb.sentKeep = true; if (ex.result && ex.result !== "pending") { tb.result = ex.result; if (ex.actual != null) tb.actual = ex.actual; tb.gradedAt = ex.gradedAt || Date.now(); } n++; fixed++; info.push(`\u2713 ${tag} \u2014 was in the log, now in the Tracker too`); }
         else { ex.manual = true; info.push(`= ${tag} \u2014 already in the log; the Tracker already has this bet`); }
@@ -27538,9 +27547,10 @@ function morningManualLog() {
     }
     const s0 = calcStake(odds) || { stake: 1, toWin: 1, type: "dog" };
     morningBets.unshift({ id: Date.now() + Math.floor(Math.random() * 100000), gameDate: dUse, loggedAt: new Date().toISOString(), player, team, game, gameTime, sourcePrices: r.sourcePrices, stat, ou, line: lineV, odds, book: book || "PropShop", fairOdds: null, fairProb: null, ev: null, anchorEv: null, minEv: null, proj: null, anchorSrc: null, sourceProjs: {}, sourceEvs: {}, sourceFairs: {}, sourcesAgreed: [], qualCount: 0, requiredQual: 0, stake: s0.stake, toWin: s0.toWin, result: "pending", actual: null, manual: true });
-    n++; info.push(`\u2713 ${tag}${team ? "" : " \u2014 name not on today's files, logged as typed"}`);
+    setRes(morningBets[0]);
+    n++; info.push(`\u2713 ${tag}${gr ? " \u2014 " + gr.result.toUpperCase() : ""}${team ? "" : " \u2014 name not on today's files, logged as typed"}`);
   });
-  if (n) { let t = 0; morningBets.filter(b => b.manual && !b.trackerId).forEach(b => { try { if (_mPushTracker(b, true)) t++; } catch (e) {} }); if (t || fixed) { try { saveBets(); } catch (e) {} } saveMorningBets(); }
+  if (n) { let t = 0; morningBets.filter(b => b.manual && !b.trackerId).forEach(b => { try { if (_mPushTracker(b, true)) { t++; const tb = bets.find(x => x && String(x.id) === String(b.trackerId)); if (tb) { tb.sentKeep = true; if (b.result && b.result !== "pending") { tb.result = b.result; if (b.actual != null) tb.actual = b.actual; tb.gradedAt = b.gradedAt || Date.now(); } } } } catch (e) {} }); if (t || fixed) { try { saveBets(); } catch (e) {} } saveMorningBets(); }
   if (ta) ta.value = bad.join("\n");
   showToast(`${n} logged + in the Tracker${bad.length ? ` \u00b7 ${bad.length} not read (left in the box)` : ""}`);
   window._mManualInfo = info;
@@ -28129,7 +28139,7 @@ function renderMorning() {
         : `<span onclick="morningPickSlot('${k}','${st}')" title="${_mSrc(k).label} ${MORNING_STAT_LABEL[st]}: not pasted yet" style="cursor:pointer;text-align:center;color:#3a414b;">○</span>`).join("");
     }).join("") + `</div>`;
   const manualPanel = `<div style="${card}"><div style="font-size:13px;font-weight:800;color:#d4dae3;letter-spacing:1px;text-transform:uppercase;">Manual log</div>
-    <div style="font-size:10px;color:#a8b0bb;margin-top:2px;">Type it however, then hit <b style="color:#d4dae3;">Enter</b>: <span style="font-family:'JetBrains Mono',monospace;color:#7dd3fc;">12/20 cedric coward u21.5 pts -128 pb</span>. Date, odds and book are optional and can go anywhere (no date = today, no odds = -110). Several picks: one per line (Shift+Enter for a new line). Goes into this model's log and the Tracker.</div>
+    <div style="font-size:10px;color:#a8b0bb;margin-top:2px;">Type it however, then hit <b style="color:#d4dae3;">Enter</b>: <span style="font-family:'JetBrains Mono',monospace;color:#7dd3fc;">12/20 cedric coward u21.5 pts -128 pb</span>. Date, odds and book are optional and can go anywhere (no date = today, no odds = -110). Add <b style="color:#d4dae3;">win</b> or <b style="color:#d4dae3;">loss</b> at the end to log it already graded, or paste a whole recap and every bet on it goes in with its result. Several picks: one per line (Shift+Enter for a new line). Goes into this model's log and the Tracker.</div>
     <div style="display:flex;gap:8px;margin-top:6px;align-items:flex-start;"><textarea id="morning-manual" spellcheck="false" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();morningManualLog();}" placeholder="12/20 cedric coward u21.5 pts -128 pb" style="flex:1;height:52px;background:#050507;border:1px solid #1a1d22;border-radius:6px;padding:6px 8px;color:#e2e8f0;font-family:'JetBrains Mono','Menlo',monospace;font-size:14px;outline:none;resize:vertical;"></textarea><button onclick="morningManualLog()" style="background:#c4b5fd;border:none;color:#050507;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:800;cursor:pointer;white-space:nowrap;">LOG THESE</button></div>
     <div id="morning-manual-status" style="margin-top:6px;font-family:'JetBrains Mono','Menlo',monospace;font-size:12px;line-height:1.5;">${(window._mManualInfo || []).map(t => `<div style="color:${t[0] === "\u2713" ? "#86efac" : t[0] === "=" ? "#a8b0bb" : "#fca5a5"};">${escapeHtmlBasic(t)}</div>`).join("")}</div></div>`;
   const myBetsPanel = (() => { const my = morningMyBetsLoad();
