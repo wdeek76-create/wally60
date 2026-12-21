@@ -3171,6 +3171,11 @@ async function runNhlModel(opts) {
     // New plays go to Nick's channel as soon as the run is done (only ones this run just added to the tracker).
     const newIds = bets.filter(b => !idsBefore.has(b.id) && b.result === "pending").map(b => b.id);
     if (newIds.length) setTimeout(() => sendNhlCard("nick", { auto: true, ids: newIds }).catch(e => console.warn("[NHL] auto Nick send", e && e.message)), 0);
+    // No plays at all today → one line to Nick's channel ("5 games scanned: **Zero props**"), once per day.
+    if (!rows.length) {
+      const gameSet = new Set(); Object.values(byPL).forEach(ents => { const e = ents && ents[0]; if (e && e.home && e.away) gameSet.add(_nhlTeamCanon(e.away) + "@" + _nhlTeamCanon(e.home)); });
+      setTimeout(() => _nhlNickZeroPost(gameSet.size, iso).catch(e => console.warn("[NHL] zero-props post", e && e.message)), 0);
+    }
     if (!opts.silent || newCount || tracked.logged) showNhlToast(`Ensemble: ${rows.length} pick${rows.length === 1 ? "" : "s"}${tracked.logged ? ` · ${tracked.logged} logged to tracker` : ""}${tracked.waiting ? ` · waiting on ${tracked.waiting} (load all 4 sources)` : ""}`);
   } catch (e) { console.error("[NHL model] run failed", e); showNhlToast("Model run failed: " + (e && e.message)); }
   finally { _nhlModelBusy = false; renderNhlModelTab(); try { _nhlPaintModelSummary(); } catch (e) {} }
@@ -6647,6 +6652,24 @@ async function _nhlMaybePostDailyRecapRun() {
     }
   }
 }
+// "N games scanned: **Zero props**" to Nick's channel — only if nothing went to Nick today and it hasn't been posted today.
+async function _nhlNickZeroPost(games, day) {
+  const url = _nhlNickHook(); if (!url || !games) return;
+  const k = "nhl_nick_zero_" + day;
+  try { if (localStorage.getItem(k)) return; } catch (e) {}
+  if (document.cookie.indexOf(k + "=1") >= 0) return;
+  if (bets.some(b => b.sentTo && b.sentTo[_nhlSentKey("nick")] === day)) return;   // plays already went out today
+  if (_nhlNickZeroBusy) return; _nhlNickZeroBusy = true;
+  try {
+    try { localStorage.setItem(k, "1"); } catch (e) {}
+    try { document.cookie = k + "=1; max-age=" + 3 * 86400 + "; path=/"; } catch (e) {}
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: `${games} game${games === 1 ? "" : "s"} scanned: **Zero props**`, allowed_mentions: { parse: [] } }) });
+    if (!r.ok) { try { localStorage.removeItem(k); } catch (e) {} try { document.cookie = k + "=; max-age=0; path=/"; } catch (e) {} throw new Error("Discord said " + r.status); }
+    showNhlToast("Posted \"Zero props\" to Nick");
+  } finally { _nhlNickZeroBusy = false; }
+}
+var _nhlNickZeroBusy = false;
 async function _nhlPostToDiscord(blob, text, to) {
   to = to || { url: _nhlDiscordHook(), role: NHL_DISCORD_ROLE };
   const fd = new FormData();
