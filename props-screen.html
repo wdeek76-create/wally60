@@ -1776,6 +1776,7 @@ const cpNow = () => { if(!current || viewMode!=='sport' || !document.querySelect
   document.addEventListener('keydown',e=>{ const k=e.key===' '?'Space':e.key; if((k!=='Enter' && k!=='Space') || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const t=e.target; if(t && (t.tagName==='INPUT' || t.tagName==='TEXTAREA' || t.tagName==='SELECT' || t.isContentEditable)){ lastEnter=0; return; }
     const onPlayer = viewMode==='sport' && !!current && !!document.querySelector('.pcard');
+    if(onPlayer && t && t.closest && t.closest('a,button')){ e.preventDefault(); t.blur(); }   // a link you clicked earlier keeps focus -- Enter must not re-open it
     if(k==='Space' && onPlayer) e.preventDefault();   // Space doesn't scroll the player page
     const now=Date.now(); if(now-lastEnter<600 && lastKey===k){ lastEnter=0; if(cpNow()) e.preventDefault(); } else { lastEnter=now; lastKey=k; } }); })();
 function flashCopied(btn=copyBtn){
@@ -2568,11 +2569,15 @@ const MKT_ALIAS = { pts:'pts', pt:'pts', points:'pts', point:'pts', p:'pts',
   '3pm':'3pm', '3s':'3pm', threes:'3pm', '3pt':'3pm', '3':'3pm', '3pts':'3pm', tpm:'3pm',
   stl:'stl', stls:'stl', steals:'stl', steal:'stl', blk:'blk', blks:'blk', blocks:'blk', block:'blk' };
 // a player's market pills: every market he has -- with My books on, only markets those books are posting
+// AM / My books hide the 2-stat combos (P+R, P+A, R+A) behind a "Combos" chip on the player page
+const COMBO_MKS = new Set(['pr','pa','ra']); let comboOn=false;
+const comboGate = p => (amMode || mode5On()) && sportKey==='nba' && !p.isGame && !p.isTeam && !(pkForce && pkForce.key===p.key);
+const comboAvail = p => comboGate(p) && [...COMBO_MKS].some(k=>p.marketKeys.has(k));
 function pMkeys(p){ const all0=SPORTS[sportKey].markets.map(m=>m[0]).filter(k=>p.marketKeys.has(k)||(pkForce && pkForce.key===p.key && pkForce.mks.has(k)));
   const all = pkForce && pkForce.key===p.key ? all0.filter(k=>pkForce.mks.has(k))
-    : (amMode && sportKey==='nba' && !p.isGame && !p.isTeam) ? (x=>x.length?x:all0)(all0.filter(k=>AM_MKS.has(k))) : all0; if(!mode5On() || p.isGame) return all;
+    : (amMode && sportKey==='nba' && !p.isGame && !p.isTeam) ? (x=>x.length?x:all0)(all0.filter(k=>AM_MKS.has(k)||(comboOn && COMBO_MKS.has(k)))) : (comboGate(p) && !comboOn ? all0.filter(k=>!COMBO_MKS.has(k)) : all0); if(!mode5On() || p.isGame) return all;
   // a pasted pick's market always stays, even when your books aren't posting it
-  const mine=all.filter(k=>rowsFor(p,k,mainRows).length || (pkForce && pkForce.key===p.key && pkForce.mks.has(k))); return mine.length?mine:all; }
+  const mine=all.filter(k=>rowsFor(p,k,mainRows).length || (comboOn && COMBO_MKS.has(k)) || (pkForce && pkForce.key===p.key && pkForce.mks.has(k))); return mine.length?mine:all; }
 let pkForce=null, pkOpening=false;   // { key, mks } of the pick pasted into search: its page shows just those markets
 const startIdxFor = (p, mkey) => { if(!mkey) return 0; const mkeys=pMkeys(p); const i=mkeys.indexOf(mkey); return i<0?0:i; };
 const teamLogoFor = p => { const info=p.pid?playerInfo[p.pid]:null; const f=fixtures.find(x=>x.id===p.fixtureId); if(!info?.teamId||!f) return ''; return f.home.id===info.teamId?f.home.logo:(f.away.id===info.teamId?f.away.logo:''); };
@@ -3501,7 +3506,7 @@ async function openPlayer(p, startAt, keepScroll){
   const gameJump = gameE ? (()=>{ const ln=lineForMarket(gameE,'total'); return `<button class="mchip mjump" data-jump="${esc(gameE.key)}">Game Total${ln!=null?`<span class="cl">${ln}</span>`:''} ›</button>`; })() : '';
   if(mkeys.length){
     const multi = mkeys.length>1;
-    h+=`<div class="mnav" id="mnav">${mkeys.map((k,i)=>{ const ln=lineForMarket(p,k); return `<button class="mchip${i===startIdx?' on':''}" data-mi="${i}">${esc(marketLabel(sportKey,k))}${ln!=null?`<span class="cl">${ln}</span>`:''}</button>`; }).join('')}${gameJump}</div>`;
+    h+=`<div class="mnav" id="mnav">${mkeys.map((k,i)=>{ const ln=lineForMarket(p,k); return `<button class="mchip${i===startIdx?' on':''}" data-mi="${i}">${esc(marketLabel(sportKey,k))}${ln!=null?`<span class="cl">${ln}</span>`:''}</button>`; }).join('')}${gameJump}${comboAvail(p)?`<button class="mchip mcombo${comboOn?' on':''}" data-combo>${comboOn?'Hide combos':'+ Combos'}</button>`:''}</div>`;
     h+=`<div class="mwrap"><div class="mscroll" id="mscroll">${mkeys.map((k,i)=>`<div class="mslide" data-mi="${i}">${marketCardHtml(p,k)}</div>`).join('')}</div></div>`;
     if(multi) h+=`<div class="mdots" id="mdots">${mkeys.map((k,i)=>`<span class="mdot${i===startIdx?' on':''}" data-mi="${i}"></span>`).join('')}</div><div class="mswipe">tap a market above to switch</div>`;
   } else {
@@ -3512,6 +3517,8 @@ async function openPlayer(p, startAt, keepScroll){
   if($('#rwbox')) rwFill(p);
   const bindGameBoard=()=>view.querySelectorAll('.tmgame .gmcell[data-fk]').forEach(el=>el.addEventListener('click',()=>{ const q=players.find(x=>x.key===el.dataset.fk); if(q) openPlayer(q, startIdxFor(q, el.dataset.fmk)); }));
   if((p.isTeam||p.isGame) && f && !gameOpen[f.id]) ensureGameOpen(f).then(()=>{ const box=view.querySelector('.tmgame'); if(current===p && box){ box.innerHTML=gameOddsLine(f, p.key); bindGameBoard(); } });
+  view.querySelector('.mchip[data-combo]')?.addEventListener('click',()=>{ const i=Number(document.querySelector('#mnav .mchip.on')?.dataset.mi||0), cur=mkeys[i]; comboOn=!comboOn;
+    openPlayer(p, comboOn ? 0 : 0, true).then(()=>{ const want=comboOn?pMkeys(p).find(k=>COMBO_MKS.has(k)):cur; const j=pMkeys(p).indexOf(want); if(j>0) document.querySelector(`#mnav .mchip[data-mi="${j}"]`)?.click(); }); });
   view.querySelectorAll('.mchip[data-jump]').forEach(el=>el.addEventListener('click',()=>{ const q=players.find(x=>x.key===el.dataset.jump); if(q) openPlayer(q); }));
   bindGameBoard();
   $('#back')?.addEventListener('click',()=>{ $('#q').value=''; renderSlate(); });
@@ -3735,9 +3742,16 @@ function bindView(p){
     const qi = ev.target.closest('.qarbinput'); if(!qi) return;
     qarbRecompute(qi.value);
   });
+  // Bet links open on mouse-down: the odds refresh redraws the card every few seconds, and a redraw
+  // landing between press and release swallowed the click (the "have to click FD 3 times" bug).
+  let betDownAt=0;
+  document.addEventListener('pointerdown', ev=>{
+    if(ev.pointerType!=='mouse' || ev.button!==0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+    const a = ev.target.closest('.mk a[data-betlink][href]'); if(!a) return;
+    window.open(a.href, '_blank', 'noopener'); betDownAt=Date.now(); ev.preventDefault(); }, true);
   document.addEventListener('click', ev=>{
     const betlink = ev.target.closest('.mk [data-betlink]');
-    if(betlink){ ev.stopPropagation(); return; }
+    if(betlink){ ev.stopPropagation(); if(betlink.tagName==='A' && Date.now()-betDownAt<1500){ ev.preventDefault(); betDownAt=0; } betlink.blur?.(); return; }
     const betchoice = ev.target.closest('.mk [data-betchoice]');
     if(betchoice){ ev.stopPropagation(); showBetChoice(betchoice, betChoices[betchoice.dataset.betchoice]||[]); return; }
     const qhead = ev.target.closest('.qarbhead');
