@@ -25711,6 +25711,7 @@ function morningMyBetsSave() {
   const gone = morningBets.filter(b => b.result === "pending" && _mMyBetConflict(b));
   if (gone.length) {
     const ids = new Set(gone.map(b => String(b.id))), tids = new Set(gone.map(b => String(b.trackerId)));
+    _mAudit("My Bets (other side)", gone, b => _mMyBetConflict(b) || "");
     morningBets = morningBets.filter(b => !ids.has(String(b.id)));
     const n0 = bets.length; bets = bets.filter(b => !(b && b.source === MORNING_TAG && b.result === "pending" && (ids.has(String(b.morningId)) || tids.has(String(b.id)))));
     saveMorningBets(); if (bets.length !== n0) { try { saveBets(); } catch (e) {} }
@@ -27166,7 +27167,11 @@ function _mPushTracker(m, quiet) {
     if (!m) return false;
     if (m.trackerId && !bets.some(b => b && String(b.id) === String(m.trackerId))) delete m.trackerId;   // its Tracker copy is gone (removed by a cleanup): make a new one rather than skip
     if (m.trackerId) return false;
-    const dup = bets.find(b => b && resolveNorm(b.player || "") === resolveNorm(m.player) && String(b.stat || "").toUpperCase() === String(m.stat).toUpperCase() && Number(b.line) === Number(m.line) && String(b.ou || "").toLowerCase() === m.ou && (b.gameDate || "") === (m.gameDate || ""));
+    // "Already in the Tracker" means THIS model's copy (or a bet you added by hand with no model tag). The other model's copy of the same
+    // prop does not count: Tip Off keeps its own Tracker bet even when Morning logged the identical line, otherwise the Tip Off pick ended up
+    // with no Tracker bet of its own and dropped out of the Tip Off record and recap.
+    const otherModel = b => !!b.source && b.source !== MORNING_TAG && Object.values(MORNING_PROFILES).some(pr => pr.tag === b.source);
+    const dup = bets.find(b => b && !otherModel(b) && resolveNorm(b.player || "") === resolveNorm(m.player) && String(b.stat || "").toUpperCase() === String(m.stat).toUpperCase() && Number(b.line) === Number(m.line) && String(b.ou || "").toLowerCase() === m.ou && (b.gameDate || "") === (m.gameDate || ""));
     if (dup) { m.trackerId = dup.id; return false; }
     const [y, mo, d] = String(m.gameDate || localYMD(new Date())).split("-");
     const tp = _mTrackPrice(m);
@@ -27179,7 +27184,7 @@ function _mPushTracker(m, quiet) {
       player: m.player, pos, team: m.team || "", game: m.game || "", stat: String(m.stat).toUpperCase(), ou: m.ou, line: Number(m.line), odds: tp.odds,
       fair: m.fairProb != null ? m.fairProb * 100 : null, altBooks, book: tp.book || "", srcProjs: m.sourceProjs || null, proj: m.proj,
       srcMin: m.sourceMins || null, expMin: m.expMin != null ? m.expMin : null, anchorSrc: m.anchorSrc || null, anchorProj: m.anchorProj != null ? m.anchorProj : null, modelProj: m.modelProj != null ? m.modelProj : null, srcEv: m.sourceEvs || null,
-      stake: s.stake, toWin: s.toWin, type: s.type, result: "pending", source: MORNING_TAG, morningId: m.id, alsoAm: m.alsoAm || null,
+      stake: s.stake, toWin: s.toWin, type: s.type, result: "pending", source: MORNING_TAG, morningId: m.id, alsoAm: m.alsoAm || null, sentKeep: _mWasSent(m) || undefined,
     });
     m.trackerId = id;
     if (!quiet) saveBets();
@@ -27188,11 +27193,12 @@ function _mPushTracker(m, quiet) {
 }
 // Pending Tracker copies of Morning picks that never went out on a card (nor to Discord): removed on request. Graded bets are never touched.
 function morningCleanUnsentFromTracker() {
-  const sent = new Set(morningBets.filter(m => m.cardAt || m.discordSent).map(m => String(m.id)));
-  const bad = bets.filter(b => b && b.source === MORNING_TAG && b.result === "pending" && !b.discordSent && !sent.has(String(b.morningId)));
+  const sent = new Set(morningBets.filter(_mWasSent).map(m => String(m.id)));
+  const bad = bets.filter(b => b && b.source === MORNING_TAG && b.result === "pending" && !b.discordSent && !b.sentKeep && !b.handTagged && !sent.has(String(b.morningId)));
   if (!bad.length) { showToast("No unsent Morning picks in the Tracker"); return; }
   if (!confirm(`Remove ${bad.length} open Tracker bet${bad.length === 1 ? "" : "s"} that came from Morning picks never put on a card?\n\n${bad.slice(0, 8).map(b => displayPlayerName(b.player) + " " + (b.ou === "over" ? "o" : "u") + b.line + " " + b.stat).join("\n")}${bad.length > 8 ? "\n\u2026" : ""}\n\nGraded bets are never touched.`)) return;
   const ids = new Set(bad.map(b => b.id));
+  _mAudit("you: REMOVE UNSENT FROM TRACKER", bad, "never put on a card");
   bets = bets.filter(b => !ids.has(b.id));
   morningBets.forEach(m => { if (m.trackerId && ids.has(m.trackerId)) delete m.trackerId; });
   try { saveBets(); saveMorningBets(); } catch (e) {}
@@ -27268,6 +27274,7 @@ function morningRemovePlay(i) {
   const tb = tbs[0] || null;
   if (!confirm(`Remove ${r.player} ${r.ou.toUpperCase()} ${r.line} ${r.stat} for today?${tb ? "\n\nIt is in the Tracker as an open bet \u2014 that copy is removed too." : ""}`)) return;
   morningSkip.add(_mSkipKey(r)); try { localStorage.setItem(MORNING_SKIP_KEY, JSON.stringify([...morningSkip])); } catch (e) {}
+  _mAudit("you: \u2715 on the row", ms.length ? ms : tbs, "removed for today");
   if (ms.length) morningBets = morningBets.filter(b => !ms.includes(b));
   if (tbs.length) { bets = bets.filter(x => !tbs.includes(x)); try { if (currentTab === "tracker") renderTracker(); } catch (e) {} }
   try { saveMorningBets(); if (tbs.length) saveBets(); } catch (e) {}
@@ -27334,6 +27341,7 @@ function morningUnlogPick(pn, stat, ou, line, date) {
   const ids = new Set(ms.map(b => String(b.id))), tids = new Set(ms.map(b => String(b.trackerId)));
   const tbs = bets.filter(x => x && x.result === "pending" && x.source === MORNING_TAG && (ids.has(String(x.morningId)) || tids.has(String(x.id))));
   if (ms.some(b => b.nickOdds != null || b.discordSent || b.cardAt) && !confirm(`${displayPlayerName(ms[0].player)} ${ou} ${line} ${stat} already went out on a card. Unlog it anyway?${tbs.length ? " Its open Tracker bet is removed too." : ""}`)) return;
+  _mAudit("you: UNLOG", ms, "");
   morningBets = morningBets.filter(b => !ms.includes(b));
   if (tbs.length) { bets = bets.filter(x => !tbs.includes(x)); try { saveBets(); if (currentTab === "tracker") renderTracker(); } catch (e) {} }
   saveMorningBets();
@@ -27428,15 +27436,34 @@ function saveQuickAdd() {
   try { renderTracker(); } catch (e) {} try { if (_mIsMorningTab()) renderMorning(); } catch (e) {}
 }
 // Every load: a pick that went out (Nick, Discord or a card) and lost its Tracker twin gets one back, in either model's log. Idempotent (the push dedupes).
+// A pick that went out anywhere (a card, Nick, Salt, Discord) is an official bet: nothing automatic may take it out of the log or the Tracker.
+function _mWasSent(b) { return !!(b && (b.cardAt || b.nickOdds != null || b.discordSent || b.saltSent || b.saltAt || b.nickAt)); }
+// REMOVAL HISTORY: every time a pick leaves a model's log or its Tracker copy is deleted, what did it and why is kept (last 150, this browser).
+const DROP_AUDIT_KEY = "nba_drop_audit_v1";
+function _mAudit(by, list, why) {
+  try {
+    const arr = (Array.isArray(list) ? list : [list]).filter(Boolean); if (!arr.length) return;
+    let log = []; try { log = JSON.parse(localStorage.getItem(DROP_AUDIT_KEY) || "[]") || []; } catch (e) { log = []; }
+    arr.forEach(b => log.unshift({ at: Date.now(), by, why: String(typeof why === "function" ? why(b) : (why || "")).slice(0, 200), model: b.source || MORNING_TAG, player: b.player, pick: `${b.ou === "over" ? "o" : "u"}${b.line} ${b.stat}`, day: b.gameDate || "", book: b.book || "", odds: b.odds, sent: _mWasSent(b), result: b.result || "" }));
+    localStorage.setItem(DROP_AUDIT_KEY, JSON.stringify(log.slice(0, 150)));
+  } catch (e) {}
+}
+function morningShowRemoved() {
+  let log = []; try { log = JSON.parse(localStorage.getItem(DROP_AUDIT_KEY) || "[]") || []; } catch (e) {}
+  if (!log.length) { alert("Nothing has been removed from a log or the Tracker since this history started."); return; }
+  const t = x => { const d = new Date(x.at); return `${d.getMonth() + 1}/${d.getDate()} ${d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`; };
+  alert("REMOVED PICKS (newest first)\n\n" + log.slice(0, 40).map(x => `${t(x)}  ${String(x.model || "").toUpperCase()}  ${displayPlayerName(x.player)} ${x.pick} (${x.day})${x.sent ? "  [WAS SENT]" : ""}\n   by: ${x.by}${x.why ? " \u2014 " + x.why : ""}`).join("\n"));
+}
 function _mSentToTracker() {
   if (!_big.ready) return;
   const d = localYMD(new Date()); let t = 0; const was = MORNING_TAG;
   Object.values(MORNING_PROFILES).forEach(pr => {
     let log; const live = pr.tag === MORNING_TAG; try { log = live ? morningBets : ((_mProfState[pr.tag] && _mProfState[pr.tag].morningBets) || JSON.parse(localStorage.getItem(pr.keys.bets) || "[]") || []); } catch (e) { log = []; }
-    const sent = b => b.cardAt || b.nickOdds != null || b.discordSent;
-    const twin = b => bets.some(x => x && x.source === pr.tag && (String(x.morningId) === String(b.id) || (b.trackerId != null && String(x.id) === String(b.trackerId))));
-    const todo = log.filter(b => b && b.result === "pending" && sent(b) && (b.gameDate || "") === d && !twin(b)); if (!todo.length) return;
-    MORNING_TAG = pr.tag; todo.forEach(b => { delete b.trackerId; try { if (_mPushTracker(b, true)) { t++; const tb = bets.find(x => x.id === b.trackerId); if (tb && b.discordSent) Object.assign(tb, { discordSent: true, discordOdds: b.discordOdds != null ? b.discordOdds : tb.odds, discordBook: b.discordBook || tb.book, discordAt: b.discordAt }); } } catch (e) {} }); MORNING_TAG = was;
+    const sent = _mWasSent;
+    const twin = b => bets.some(x => x && (x.source === pr.tag ? (String(x.morningId) === String(b.id) || (b.trackerId != null && String(x.id) === String(b.trackerId))) : (!x.source && b.trackerId != null && String(x.id) === String(b.trackerId))));
+    const cutD = new Date(); cutD.setDate(cutD.getDate() - 4); const since = localYMD(cutD);
+    const todo = log.filter(b => b && sent(b) && (b.gameDate || "") >= since && !twin(b)); if (!todo.length) return;   // open or graded: a sent pick always has its Tracker bet
+    MORNING_TAG = pr.tag; todo.forEach(b => { delete b.trackerId; try { if (_mPushTracker(b, true)) { t++; const tb = bets.find(x => x.id === b.trackerId); if (tb && b.discordSent) Object.assign(tb, { discordSent: true, discordOdds: b.discordOdds != null ? b.discordOdds : tb.odds, discordBook: b.discordBook || tb.book, discordAt: b.discordAt }); if (tb && b.result && b.result !== "pending") { tb.result = b.result; if (b.actual != null) tb.actual = b.actual; if (b.actualMin != null) tb.actualMin = b.actualMin; tb.gradedAt = b.gradedAt || Date.now(); } } } catch (e) {} }); MORNING_TAG = was;
     try { if (live) saveMorningBets(); else { localStorage.setItem(pr.keys.bets, JSON.stringify(log, _slimGraded)); if (_mProfState[pr.tag]) _mProfState[pr.tag].morningBets = log; } } catch (e) {}
   });
   MORNING_TAG = was;
@@ -27518,8 +27545,8 @@ async function morningCheckRange(quiet, onlyIds) {
     const picks = morningCardPicks().filter(b => !onlyIds || onlyIds.has(String(b.id))); if (!picks.length) { if (!onlyIds) morningLastCheck = null; return; }
     try { await morningRefreshPicks(picks); } catch (e) {}
     const ok = b => _mRealBook(b) && _mInRange(b, b.odds) && !b.liveMissing;
-    const bad = picks.filter(b => !ok(b)), gone = new Set(bad.filter(b => !b.trackerId).map(b => String(b.id)));
-    if (gone.size) { morningBets = morningBets.filter(b => !gone.has(String(b.id))); saveMorningBets(); }
+    const bad = picks.filter(b => !ok(b)), gone = new Set(bad.filter(b => !b.trackerId && !_mWasSent(b)).map(b => String(b.id)));
+    if (gone.size) { _mAudit("range check after import", morningBets.filter(b => gone.has(String(b.id))), b => b.liveMissing ? "line taken down / no live price at its book" : !_mRealBook(b) ? "no real book" : `live ${b.book} ${b.odds} past the play-to ${morningPlayTo(b) || ""}`); morningBets = morningBets.filter(b => !gone.has(String(b.id))); saveMorningBets(); }
     morningLastCheck = { at: Date.now(), dropped: gone.size, kept: picks.length - gone.size };
     if (!quiet || gone.size) showToast(gone.size ? `Dropped ${gone.size} out of range — ${picks.length - gone.size} left` : `All ${picks.length} still in range`);
   } finally { _mChecking = false; try { renderMorning(); } catch (e) {} }
@@ -27789,6 +27816,7 @@ function _mStampDiscord(picks) {
 function morningDeleteBet(id) {
   if (!confirm("Delete this morning bet? (its Tracker copy goes too)")) return;
   const m = morningBets.find(b => String(b.id) === String(id));
+  _mAudit("you: delete in the log", m, "");
   morningBets = morningBets.filter(b => String(b.id) !== String(id));
   saveMorningBets();
   if (m) { const n0 = bets.length; bets = bets.filter(b => !(b && b.source === MORNING_TAG && (String(b.morningId) === String(m.id) || String(b.id) === String(m.trackerId)) && b.result === "pending")); if (bets.length !== n0) { try { saveBets(); renderTracker(); } catch (e) {} } }
@@ -27835,7 +27863,9 @@ function morningCleanOrphans() {
     if (typeof bets === "undefined" || !Array.isArray(bets) || !Array.isArray(morningBets) || !window._mbLoaded || !_big.ready) return 0;   // never prune before the logs have loaded
     const ids = new Set(morningBets.map(m => String(m.id)));
     const n0 = bets.length;
-    bets = bets.filter(b => !(b && b.source === MORNING_TAG && b.result === "pending" && b.morningId != null && !b.handTagged && !ids.has(String(b.morningId))));   // a bet tagged AM / TIP OFF by hand has no twin and is never an orphan
+    const orphan = b => b && b.source === MORNING_TAG && b.result === "pending" && b.morningId != null && !b.handTagged && !b.discordSent && !b.sentKeep && !ids.has(String(b.morningId));   // a bet tagged AM / TIP OFF by hand has no twin and is never an orphan; neither is one that was sent
+    _mAudit("Tracker: its log pick is gone", bets.filter(orphan), "the pick it was copied from is no longer in the " + MORNING_TAG + " log");
+    bets = bets.filter(b => !orphan(b));
     const n = n0 - bets.length;
     if (n) { saveBets(); try { if (currentTab === "tracker") renderTracker(); } catch (e) {} }
     return n;
@@ -28198,7 +28228,7 @@ function renderMorning() {
       const disc = btn(getMorningWebhook() ? "🖼 SEND" : "🔗 WEBHOOK", "morningPostDiscord()", !!getMorningWebhook(), "#5865f2") + (getMorningWebhook() ? btn("⚙", "morningSetWebhook()", false) : "") + btn("@ TAG", "morningSetDiscordRole()", false) + (getMorningWebhook() ? btn("➤ POST RECAP", "morningPostDiscordRecap()", false, "#fbbf24") : "");
       const nLog = morningBets.filter(b => b.result === "pending" && !b.trackerId).length;
       const nUn = (() => { try { const c = new Date(); c.setDate(c.getDate() - 4); const since = localYMD(c); return morningBets.filter(b => !b.trackerId && (b.gameDate || "") >= since && !_mTwin(b)).length; } catch (e) { return 0; } })();
-      const tools = (nLog ? btn(`\u21aa ${nLog} LOGGED \u2192 TRACKER`, "morningSendLoggedToTracker()", true, "#22c55e") : "") + (nUn ? btn(`\u21aa ${nUn} UNTRACKED (4 DAYS) \u2192 TRACKER`, "morningPushUntrackedToTracker()", true, "#fbbf24") : "") + btn("→ TRACKER", "switchTab('tracker')", false, "#22c55e") + btn("🧹 UNSENT FROM TRACKER", "morningCleanUnsentFromTracker()", false, "#f87171") + btn("COPY TODAY", "morningCopyCard()", false) + btn("COPY LIVE", "morningCopyLive()", false, "#7dd3fc") + btn("COPY RECAP", "morningCopyDiscordRecap()", false);
+      const tools = (nLog ? btn(`\u21aa ${nLog} LOGGED \u2192 TRACKER`, "morningSendLoggedToTracker()", true, "#22c55e") : "") + (nUn ? btn(`\u21aa ${nUn} UNTRACKED (4 DAYS) \u2192 TRACKER`, "morningPushUntrackedToTracker()", true, "#fbbf24") : "") + btn("→ TRACKER", "switchTab('tracker')", false, "#22c55e") + btn("🧹 UNSENT FROM TRACKER", "morningCleanUnsentFromTracker()", false, "#f87171") + btn("WHAT GOT REMOVED?", "morningShowRemoved()", false, "#fbbf24") + btn("COPY TODAY", "morningCopyCard()", false) + btn("COPY LIVE", "morningCopyLive()", false, "#7dd3fc") + btn("COPY RECAP", "morningCopyDiscordRecap()", false);
       return `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;margin-bottom:10px;">${grp("Nick · recaps also go to Salt", "#00aaff", nick)}${grp("Salt", "#2AABEE", salt)}${MORNING_PROFILE === "tipoff" ? "" : grp("Discord", "#5865f2", disc)}${grp("Tracker · copies", "#22c55e", tools)}</div>`;
     })()}
     ${(() => { const sm = morningSummary(), lc = morningLastCheck; return `<div style="font-size:13px;color:#e6edf5;font-weight:700;" title="${_mEsc(sm.names)}">${sm.n} bet${sm.n === 1 ? "" : "s"}${sm.same ? ` \u00b7 ${sm.same} same player` : ""}${lc ? ` <span style="color:#a8b0bb;font-weight:600;">\u00b7 checked ${new Date(lc.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${lc.dropped ? `, ${lc.dropped} out of range dropped` : ", all in range"}</span>` : ""}</div>${sm.same ? `<div style="font-size:11px;color:#a8b0bb;margin-top:2px;">${_mEsc(sm.names)}</div>` : ""}`; })()}
@@ -28239,7 +28269,7 @@ window.addEventListener("bigstore-ready", () => {   // the logs that live in Ind
     if (currentTab === "tracker") try { renderTracker(); } catch (e) {}
   } catch (e) { console.warn("[bigstore] morning reload", e); }
 });
-try { const n0 = morningBets.length; morningBets = morningBets.filter(b => !(b.result === "pending" && b.cardSkip && !b.trackerId)); if (morningBets.length !== n0) saveMorningBets(); } catch (e) {}   // old board-only leftovers
+try { const n0 = morningBets.length; const old = b => b.result === "pending" && b.cardSkip && !b.trackerId && !_mWasSent(b) && !b.liveUnverified; _mAudit("page load cleanup", morningBets.filter(old), b => "left off a card earlier and never tracked: " + b.cardSkip); morningBets = morningBets.filter(b => !old(b)); if (morningBets.length !== n0) saveMorningBets(); } catch (e) {}   // old board-only leftovers
 
 // ── SOLO SOURCES ────────────────────────────────────────────────────────────
 // Every line a single source posts at MORNING_SOLO_MIN_EV%+ on its PropShop paste is logged
@@ -29616,7 +29646,7 @@ async function _morningPostNickInner(hook) {
     const r = await fetch(hook + (hook.includes("?") ? "&" : "?") + "wait=true", { method: "POST", body: fd });
     if (!r.ok) { const t = await r.text().catch(() => ""); throw new Error(`Discord said ${r.status} ${t.slice(0, 120)}`); }
   } catch (e) { showToast("Nick post failed \u2014 " + (e && e.message || e)); return; }
-  { const at = Date.now(); picks.forEach(b => { if (b.nickOdds == null) Object.assign(b, { nickOdds: b.odds, nickBook: b.book, nickAt: at }); }); saveMorningBets(); }   // the price Nick got: AVAIL compares live prices to this
+  { const at = Date.now(); picks.forEach(b => { if (b.nickOdds == null) Object.assign(b, { nickOdds: b.odds, nickBook: b.book, nickAt: at }); }); _mMarkSent(picks); }   // the price Nick got: AVAIL compares live prices to this
   showToast(`Posted ${picks.length} pick${picks.length === 1 ? "" : "s"} to Nick's channel \u2713`);
 }
 // TIP OFF → Nick, by game: every pick not yet sent to Nick, grouped by its game, one card + one post per game (earliest tip first).
@@ -29717,7 +29747,7 @@ async function _mPostNickByGame(hook, picks) {
       const r = await fetch(hook + (hook.includes("?") ? "&" : "?") + "wait=true", { method: "POST", body: fd });
       if (!r.ok) { const t = await r.text().catch(() => ""); throw new Error(`Discord said ${r.status} ${t.slice(0, 120)}`); }
     } catch (e) { fails.push(`${g}: Nick post failed \u2014 ` + (e && e.message || e)); showToast(`${g}: Nick post failed \u2014 ` + (e && e.message || e)); continue; }
-    { const at = Date.now(); gp.forEach(b => { if (b.nickOdds == null) Object.assign(b, { nickOdds: b.odds, nickBook: b.book, nickAt: at }); }); saveMorningBets(); }
+    { const at = Date.now(); gp.forEach(b => { if (b.nickOdds == null) Object.assign(b, { nickOdds: b.odds, nickBook: b.book, nickAt: at }); }); _mMarkSent(gp); }
     posted++; sentPicks += gp.length;
   }
   for (const g of noPlay) { try { const r = await fetch(hook + (hook.includes("?") ? "&" : "?") + "wait=true", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: `**${g} checked: No props**`, allowed_mentions: { parse: [] } }) }); if (r.ok) _mTipoffNoPlayMark("nick", [g]); } catch (e) {} }
@@ -29752,7 +29782,7 @@ async function _morningPostDiscordInner(hook) {
     const r = await fetch(hook + (hook.includes("?") ? "&" : "?") + "wait=true", { method: "POST", body: fd });
     if (!r.ok) { const t = await r.text().catch(() => ""); throw new Error(`Discord said ${r.status} ${t.slice(0, 120)}`); }
   } catch (e) { showToast("Discord post failed \u2014 " + (e && e.message || e)); return; }
-  _mStampDiscord(picks); renderMorning();
+  _mMarkSent(picks); _mStampDiscord(picks); renderMorning();
   showToast(`Posted ${picks.length} pick${picks.length === 1 ? "" : "s"} to Discord \u2713`);
 }
 // Live prices + exchange depth for the cards, the same OpticOdds refresh the WNBA Discord pic did: every book's price on the pick's
@@ -29908,15 +29938,15 @@ async function morningResolveUnbooked() {
   return dropped;
 }
 function morningDropUnbooked(quiet) {
-  const badM = b => b.result === "pending" && _mPlaceholderBook(b.book);
+  const badM = b => b.result === "pending" && _mPlaceholderBook(b.book) && !_mWasSent(b);
   const nM = morningBets.filter(badM).length;
-  if (nM) { morningBets = morningBets.filter(b => !badM(b)); saveMorningBets(); }
+  if (nM) { _mAudit("no real book", morningBets.filter(badM), b => `book was the placeholder "${b.book || ""}"`); morningBets = morningBets.filter(b => !badM(b)); saveMorningBets(); }
   // a Tracker bet still on the placeholder book whose log twin has since been priced takes the twin's book + price (it was logged before the live refresh); only a bet with no priced twin is dropped
   const twinOf = tb => morningBets.find(m => String(m.id) === String(tb.morningId) || String(m.trackerId) === String(tb.id));
   let healed = 0;
   bets.forEach(tb => { if (!tb || tb.result !== "pending" || !_mPlaceholderBook(tb.book) && !/^(propshop|pr)$/i.test(String(tb.book || "").trim())) return; const m = twinOf(tb); if (m && !_mPlaceholderBook(m.book)) { const tp = _mTrackPrice(m), st = calcStake(tp.odds) || { stake: tb.stake, toWin: tb.toWin, type: tb.type }; Object.assign(tb, { book: tp.book, odds: tp.odds, stake: st.stake, toWin: st.toWin, type: st.type }); healed++; } });
   const n0 = bets.length;
-  bets = bets.filter(b => !(b && b.result === "pending" && ((b.source === "morning" && _mPlaceholderBook(b.book)) || /^(propshop|pr)$/i.test(String(b.book || "").trim()))));
+  { const kill = b => b && b.result === "pending" && !b.discordSent && !_mWasSent(twinOf(b)) && ((b.source === "morning" && _mPlaceholderBook(b.book)) || /^(propshop|pr)$/i.test(String(b.book || "").trim())); _mAudit("Tracker: no real book", bets.filter(kill), b => `book "${b.book || ""}"`); bets = bets.filter(b => !kill(b)); }
   const nT = n0 - bets.length;
   if (healed) { try { saveBets(); } catch (e) {} }
   if (nM || nT) { try { saveBets(); } catch (e) {} try { morningCleanOrphans(); } catch (e) {} }
@@ -29947,6 +29977,15 @@ function _mRepickHeadline(b) {
     return true;
   } catch (e) { return false; }
 }
+// SENT → TRACKER. Called only after a post went through (or the card was copied / shared by hand): the picks are stamped as being on a card
+// and each gets its Tracker bet. A card that failed to build, a post Discord refused, a held game: none of those reach here, so nothing that
+// was not sent ends up in the Tracker.
+function _mMarkSent(picks) {
+  const at = Date.now(); let n = 0;
+  (picks || []).forEach(b => { b.cardAt = b.cardAt || at; delete b.cardSkip; try { if (_mPushTracker(b, true)) n++; } catch (e) {} const tb = b.trackerId != null && bets.find(x => x && String(x.id) === String(b.trackerId)); if (tb && tb.source === MORNING_TAG) tb.sentKeep = true; });
+  try { saveBets(); } catch (e) {} try { saveMorningBets(); } catch (e) {}
+  return n;
+}
 function _mDropUnpriced(picks) {
   picks.forEach(b => { try { _mRepickHeadline(b); } catch (e) {} });
   const unbooked = picks.filter(b => _mPlaceholderBook(b.book));
@@ -29956,12 +29995,11 @@ function _mDropUnpriced(picks) {
   const real = picks.filter(b => _mRealBook(b) && inRange(b) && !b.liveMissing && !b.liveUnverified);
   const kept = _mStrictNick ? real.filter(_mStrictOk) : real, dropped = picks.filter(x => !kept.includes(x));
   const offNick = _mStrictNick ? real.filter(b => !kept.includes(b)) : [];   // real plays Nick's card leaves off: they stay in the log
-  kept.forEach(b => { delete b.cardSkip; b.cardAt = Date.now(); });
-  if (morningToTrackerOn()) { let n = 0; kept.forEach(b => { try { if (_mPushTracker(b, true)) n++; } catch (e) {} }); if (n) { try { saveBets(); } catch (e) {} } }
+  kept.forEach(b => { delete b.cardSkip; });   // nothing is tracked or marked as sent here: that happens in _mMarkSent, only once the post has really gone out
   const elsewhere = b => { const nm = bk => _mBookName(bk); return (b.altBooks || []).concat(_mExportPrices(b)).filter(a => a && a.odds != null && (a.line == null || Number(a.line) === Number(b.line)) && _mOurBook(nm(a.book)) && !_mStrictBook(nm(a.book)) && _mInRange(b, Number(a.odds))).map(a => `${nm(a.book)} ${_mFmtOdds(a.odds)}`).filter((v, i, a) => a.indexOf(v) === i).slice(0, 4).join(", "); };
   dropped.forEach(b => { b.cardSkip = (unver.includes(b) && b.liveFeedDown) ? "NOT VERIFIED: the live odds feed did not answer on this run, so nothing could be checked (kept in the log \u2014 try the send again)" : unver.includes(b) ? "NOT VERIFIED: the live odds feed has no price for this prop right now, so the export's price may be stale (kept in the log \u2014 SCAN it again or check the book)" : offNick.includes(b) ? "not on Nick's card: no FD / PB / PIN / Bet105 price on this run (still a play at " + (b.book || "another book") + ")" : (_mStrictNick && !_mInRange(b, b.odds) && elsewhere(b)) ? `NOT AVAILABLE at the tracking books (FD / PB / PIN / Bet105): best there ${b.book || "?"} ${_mFmtOdds(b.odds)} vs play to ${morningPlayTo(b) || "\u2014"} \u2014 in range only at ${elsewhere(b)}` : b.liveMissing ? "its book no longer posts this line" : !_mHeadlineOk(b) ? "no price at one of our books (or exchange under $" + MORNING_EXCH_MIN_LIQ + ") on this run" : "price is past the play-to"; });
   // only official bets (the ones that reach the Tracker) stay: a pick with no real price at the play-to at ANY of our books is removed from the Morning log
-  { const gone = new Set(dropped.filter(b => b.result === "pending" && !b.trackerId && !offNick.includes(b) && !unver.includes(b)).map(b => String(b.id))); if (gone.size) morningBets = morningBets.filter(b => !gone.has(String(b.id))); }
+  { const gone = new Set(dropped.filter(b => b.result === "pending" && !b.trackerId && !_mWasSent(b) && !offNick.includes(b) && !unver.includes(b)).map(b => String(b.id))); if (gone.size) { _mAudit("send (left off the card)", morningBets.filter(b => gone.has(String(b.id))), b => b.cardSkip || "no price in range"); morningBets = morningBets.filter(b => !gone.has(String(b.id))); } }
   try { saveMorningBets(); } catch (e) {}
   if (dropped.length) { const why = dropped.map(b => `${displayPlayerName(b.player)} ${b.ou === "over" ? "o" : "u"}${b.line} ${b.stat}: ${b.cardSkip}${b.odds != null ? ` [saw ${b.book || "?"} ${_mFmtOdds(b.odds)}, play to ${morningPlayTo(b) || "\u2014"}${(b.altBooks || []).length ? "; alts " + b.altBooks.slice(0, 5).map(a => a.book + " " + _mFmtOdds(a.odds)).join(", ") : ""}]` : ""}`); console.warn("[card] left off:", why); if (!kept.length) alert("Nothing to send \u2014 every pick was left off:\n\n" + why.join("\n\n")); }
   if (dropped.length) showToast(`Left off the card (${_mStrictNick ? "no FanDuel / Prop Builder / Pinnacle / Bet105 price" : "no price at one of our books"}, or an exchange with the size, at the play-to on this run): ${dropped.slice(0, 4).map(x => displayPlayerName(x.player)).join(", ")}${dropped.length > 4 ? " +" + (dropped.length - 4) + " more" : ""}${offNick.length ? " \u00b7 kept in the log" : ""}`);
@@ -29986,6 +30024,7 @@ async function morningSendCard(mode) {
     if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); done = true; } catch (e) { if (e && e.name === "AbortError") return; } }
     if (!done) { const url = URL.createObjectURL(file), a = document.createElement("a"); a.href = url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); showToast("Card saved"); }
   }
+  _mMarkSent(picks);   // the card left the app (copied / shared / saved) to be posted by hand
   if (mode === "discord" && confirm(`Mark these ${picks.length} pick${picks.length === 1 ? "" : "s"} as sent to Discord? (Tracks your Discord record on the Morning log.)`)) {
     _mStampDiscord(picks); renderMorning();
   }
