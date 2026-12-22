@@ -25755,6 +25755,7 @@ function morningNewsLoadedAt() {
   try { const t = Number(localStorage.getItem("nba_rw_news_at")) || 0; return t && localYMD(new Date(t)) === localYMD(new Date()) ? t : 0; } catch (e) { return 0; }
 }
 // News gate — the NBA Model's injury gate plus the player's own lineup status.
+const TIPOFF_NEWS_BLOCKS = false;   // false = Tip Off shows injury / lineup news as a note only
 function _mNewsGate(player, team, ou) {
   const g = (typeof _wmInjuryGate === "function") ? _wmInjuryGate(player, team) : { both: null, over: null, under: null };
   if (g.both) return g.both;
@@ -27097,8 +27098,11 @@ function computeMorningEnsemble(ps) {
     const team = entry.team || _mTeamFor(entry.player);
     const newsWhy = _mNewsGate(entry.player, team, entry.ou);
     // A news / lineup / Situation Room block is the one gate you can overrule: the prop is priced like a cleared pick and parked in BLOCKED (never auto-logged) so it can be logged by hand.
-    const newsBlocked = newsWhy || null;
-    if (newsWhy) miss("news", newsWhy); else bump(entry.stat, "news");
+    // TIP OFF: who is out / questionable, lineup notes and impact ratings are shown on the pick as context and never hold it back. Only the
+    // price does (out of range / not live). Morning keeps the block.
+    const newsOnlyNote = MORNING_PROFILE === "tipoff" && !TIPOFF_NEWS_BLOCKS;
+    const newsBlocked = newsOnlyNote ? null : (newsWhy || null);
+    if (newsBlocked) miss("news", newsWhy); else bump(entry.stat, "news");
     // Price gate: the tracked price has to be playable — a regular book, or an exchange with $500+ at the price. Exchange
     // prices under $500 are alt books only; if nothing playable is left there is no pick.
     if (!entry.sources.some(x => _mPlayable(x.prop))) { if (newsBlocked) return; miss("price", "only exchange prices under $" + MORNING_EXCH_MIN_LIQ + " (" + entry.sources.map(x => (x.prop.book || "?") + (x.prop.liq != null ? " $" + x.prop.liq : "")).join(", ") + ")"); return; }
@@ -27126,7 +27130,7 @@ function computeMorningEnsemble(ps) {
     entry.sources.forEach(x => { const mv = x.prop.minutes > 0 ? Number(x.prop.minutes) : _mCsvMin(x.src, entry.player); sourceMins[x.src] = mv != null ? mv : null; });
     MORNING_SRC_KEYS.forEach(k => { if (!(k in sourceMins)) { const mv = _mCsvMin(k, entry.player); if (mv != null) sourceMins[k] = mv; } });
     const mvals = Object.values(sourceMins).filter(v => v != null);
-    (newsBlocked ? blocked : cleared).push({ newsWhy: newsBlocked,
+    (newsBlocked ? blocked : cleared).push({ newsWhy: newsBlocked, newsNote: newsOnlyNote ? (newsWhy || null) : null,
       anchorSrc: anchor.src, anchorProj: anchorProj != null ? anchorProj : null, modelProj, sourceMins, expMin: mvals.length ? mvals.reduce((a, b) => a + b, 0) / mvals.length : null,
       player: entry.player, team, stat: entry.stat, ou: entry.ou, line: entry.line,
       gameDateIso: entry.gameDateIso, game: entry.game, gameTime: entry.gameTime || "", sourcePrices: entry.sources.map(x => ({ src: x.src, book: x.prop.book || "", odds: parseInt(x.prop.odds, 10), ev: Number(x.prop.ev), liq: x.prop.liq != null ? x.prop.liq : null, alt: !_mPlayable(x.prop) })), sourcesAgreed: uniq, qualCount, requiredQual, missingSrc, missingProj,
@@ -27276,7 +27280,7 @@ function _mLogRow(r) {
     proj: r.proj, anchorSrc: r.anchorSrc || null, anchorProj: r.anchorProj != null ? r.anchorProj : null, modelProj: r.modelProj != null ? r.modelProj : null, sourceFairs: r.sourceFairs || null, sourceMins: r.sourceMins || null, expMin: r.expMin != null ? r.expMin : null, sourceProjs: r.sourceProjs, sourceEvs: r.sourceEvs, sourcesAgreed: r.sourcesAgreed, qualCount: r.qualCount,
     requiredQual: r.requiredQual, missingSrc: r.missingSrc, missingProj: r.missingProj,
     stake: s.stake, toWin: s.toWin, result: "pending", actual: null,
-    newsWhy: r.newsWhy || null, forced: !!r.forced,   // logged by hand over a news / Situation Room block
+    newsWhy: r.newsWhy || null, newsNote: r.newsNote || null, forced: !!r.forced,   // logged by hand over a news / Situation Room block
     alsoAm: r.alsoAm || _mAlsoMorning(r) || null,
   });
   // logging a pick you removed earlier (X) is a decision: its skip mark goes, so it reaches the Nick / Discord cards again
@@ -27610,7 +27614,7 @@ function _mCanonName(typed) {
   return String(typed).trim().split(/\s+/).map(w => /^(jr|sr)\.?$/i.test(w) ? w[0].toUpperCase() + "r." : /^(ii|iii|iv)$/i.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
 }
 function morningAutoLog() {
-  if (!morningNewsLoadedAt()) return 0;   // never auto-log blind — today's RW news has to be in
+  if (!morningNewsLoadedAt() && !(MORNING_PROFILE === "tipoff" && !TIPOFF_NEWS_BLOCKS)) return 0;   // Morning never auto-logs blind; Tip Off does not gate on news
   try { morningShadowLog(); } catch (e) { console.warn("[MORNING extra] log failed", e); }
   const { cleared } = computeMorningEnsemble();
   let added = 0; const before = new Set(morningBets.map(b => String(b.id)));
@@ -27691,6 +27695,7 @@ function parsePropShopCsv(text) {
 }
 function morningImportCsv(src, input) {
   const f = input.files && input.files[0]; if (!f) return;
+  _mTipoffRwRefresh();
   f.text().then(text => {
     input.value = "";
     const info = document.getElementById("morning-import-info");
@@ -27759,7 +27764,19 @@ function morningPasteLive() {
   } catch (e) { out.push(bad("couldn't read this paste")); }
   box.innerHTML = out.join(" &nbsp;·&nbsp; ");
 }
+// TIP OFF: each time boards / CSVs are loaded, RotoWire is pulled again in the background (injuries, lineups, news, depth, projections) so the
+// notes on the picks are current without pressing SYNC. One pull at a time; a pull that finished under 45s ago is reused.
+function _mTipoffRwRefresh() {
+  try {
+    if (MORNING_PROFILE !== "tipoff" || window._rwPulling) return;
+    if (!(_rwHosted() || getRwKey())) return;
+    if (window._rwPulledAt && Date.now() - window._rwPulledAt < 45000) return;
+    window._rwPulling = true;
+    Promise.resolve().then(() => rwApiSyncAll(true)).catch(e => console.warn("[TIP OFF] RW refresh failed", e)).then(() => { window._rwPulling = false; window._rwPulledAt = Date.now(); });
+  } catch (e) { window._rwPulling = false; }
+}
 function morningImport() {
+  _mTipoffRwRefresh();
   const ta = document.getElementById("morning-paste");
   const src = document.getElementById("morning-src").value;
   let stat = document.getElementById("morning-stat").value;
@@ -27841,13 +27858,14 @@ function _mPickCardsHtml(list, cleared) {
     const remove = blk ? "" : `<button onclick="morningRemovePlay(${i})" title="Remove this play for today" style="background:transparent;border:1px solid #1a1d22;color:#f87171;border-radius:10px;width:34px;height:34px;font-size:14px;font-weight:800;cursor:pointer;">\u2715</button>`;
     const anchor = r.anchorSrc ? `<span style="display:inline-flex;align-items:center;gap:6px;background:${_mSrc(r.anchorSrc).color}22;border:1px solid ${_mSrc(r.anchorSrc).color}77;color:${_mSrc(r.anchorSrc).color};border-radius:9px;padding:4px 10px;font-size:12px;font-weight:800;">${esc(_mSrc(r.anchorSrc).label)} ${r.anchorProj != null ? Number(r.anchorProj).toFixed(1) : ""}</span>` : "";
     const evPill = evn != null ? `<span style="background:#4ade8022;border:1px solid #4ade8077;color:#4ade80;border-radius:9px;padding:4px 10px;font-size:12px;font-weight:800;">${evn >= 0 ? "+" : ""}${evn.toFixed(1)}% EV</span>` : "";
+    const noteRow = !blk && r.newsNote ? `<div style="display:flex;align-items:center;gap:10px;padding:7px 16px;background:#fbbf240d;border-top:1px solid #fbbf2433;"><span style="background:#fbbf2422;border:1px solid #fbbf2488;color:#fbbf24;border-radius:6px;padding:2px 8px;font-size:10px;font-weight:800;letter-spacing:.5px;">NOTE</span><span style="font-size:12px;color:#e6edf5;font-weight:600;flex:1;">${esc(r.newsNote)}</span>${_mTeamCtxHtml(r)}</div>` : "";
     const blockRow = blk ? `<div style="display:flex;align-items:center;gap:10px;padding:8px 16px;background:#3a1114;border-top:1px solid #f8717144;"><span style="background:#dc2626;color:#fff;border-radius:6px;padding:2px 8px;font-size:10px;font-weight:800;letter-spacing:.5px;">NOT LOGGED</span><span style="font-size:12px;color:#fff;font-weight:600;flex:1;">${esc(r.newsWhy)}</span>${_mTeamCtxHtml(r)}</div>` : "";
     return `<div style="background:#0c0d10;border:1px solid #1a1d22;border-radius:16px;overflow:hidden;${blk ? "opacity:.92;" : ""}">
       <div style="display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid #1a1d22;">${tableHeadshotHtml(r.player, 44)}<div style="flex:1;min-width:0;"><div style="font-size:17px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(displayPlayerName(r.player))}</div>${r.expMin != null ? `<div style="font-size:11px;color:#a8b0bb;">${Math.round(r.expMin)} min projected</div>` : ""}</div>${anchor}${evPill}${_mAlsoPill(r, true)}</div>
       <div style="display:flex;align-items:center;gap:8px;padding:9px 16px;border-bottom:1px solid #1a1d22;font-size:14px;">${game}<span style="flex:1;"></span><span style="font-size:12px;color:#a8b0bb;font-family:'JetBrains Mono',monospace;">${esc(timeOf(r))}</span><span style="font-size:11px;color:#7dd3fc;font-weight:800;">${r.sourcesAgreed ? r.sourcesAgreed.length + "/" + r.requiredQual : ""}</span></div>
       <div style="display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid #1a1d22;"><div style="flex:1;font-size:20px;font-weight:800;color:${r.ou === "over" ? "#4ade80" : "#f87171"};">${_mB2bUnderPill(r)}${side} ${r.line} <span style="color:#a8b0bb;font-weight:600;font-size:16px;">\u00b7 ${esc(String(stat(r)))}</span>${r.altLine ? ` <span style="font-size:10px;font-weight:800;color:#f472b6;border:1px solid #f472b666;border-radius:4px;padding:0 4px;vertical-align:middle;">ALT</span>` : ""}</div>${bookLogo(r.book)}<span style="font-size:20px;font-weight:800;color:#7dd3fc;font-family:'JetBrains Mono',monospace;">${fo(r.odds)}</span>${action}${remove}</div>
       <div style="display:flex;align-items:center;gap:10px;padding:8px 16px;font-size:11px;color:#a8b0bb;flex-wrap:wrap;"><span style="color:#7dd3fc;font-weight:800;letter-spacing:.5px;">${MORNING_PROFILE === "tipoff" ? "TIP OFF" : "MORNING"}</span><span>play to <b style="color:#fff;">${morningPlayTo(r) || "\u2014"}</b></span><span>fair <b style="color:#fff;">${fo(r.fairOdds)}</b></span>${r.minEv != null ? `<span>worst <b style="color:${r.minEv >= 0 ? "#4ade80" : "#f87171"};">${r.minEv >= 0 ? "+" : ""}${Number(r.minEv).toFixed(1)}%</b></span>` : ""}<span style="flex:1;"></span><span style="display:inline-flex;gap:4px;flex-wrap:wrap;">${_mSrcPills(r.sourceProjs, r.sourceEvs, r.missingSrc, r.missingProj)}</span></div><div style="display:flex;align-items:center;gap:8px;padding:6px 16px 8px;flex-wrap:wrap;"><span style="font-size:9px;font-weight:800;letter-spacing:.6px;color:#8b93a0;">BOOKS</span>${_mBooksCell(r)}</div>
-      ${blockRow}</div>`;
+      ${noteRow}${blockRow}</div>`;
   }).join("");
   return `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(560px,1fr));gap:12px;">${cards}</div>`;
 }
@@ -27868,7 +27886,7 @@ function morningPickSlot(src, stat) { const a = document.getElementById("morning
 function morningDeletePsRow(src, rid) { morningPs[src] = (morningPs[src] || []).filter(p => p._rid !== rid); saveMorningPs(); renderMorning(); }
 function morningTrackRow(i) {
   const r = (window._morningCleared || [])[i]; if (!r) return;
-  if (!morningNewsLoadedAt() && !confirm("Today's RotoWire news isn't loaded, so the injury/news gate ran blind. Log anyway?")) return;
+  if (!morningNewsLoadedAt() && !(MORNING_PROFILE === "tipoff" && !TIPOFF_NEWS_BLOCKS) && !confirm("Today's RotoWire news isn't loaded, so the injury/news gate ran blind. Log anyway?")) return;
   const ok = _mLogRow(r); if (ok) saveMorningBets();
   showToast(ok ? `Logged ${r.player} ${r.stat}` : `${r.player} ${r.stat} already logged`);
   renderMorning();
@@ -27899,7 +27917,7 @@ function morningSendLoggedToTracker(list) {
   showToast(n ? `${n} pick${n === 1 ? "" : "s"} added to the Tracker at the logged price` : "Nothing new to add");
   try { renderTracker(); } catch (e) {} renderMorning();
 }
-function morningLogAll() { if (!morningNewsLoadedAt()) { showToast("Paste today's RW news first — the news gate is blind without it"); return; } const n = morningAutoLog(); showToast(n ? `Logged ${n} morning pick${n === 1 ? "" : "s"}` : "Nothing new to log"); renderMorning(); }
+function morningLogAll() { if (!morningNewsLoadedAt() && !(MORNING_PROFILE === "tipoff" && !TIPOFF_NEWS_BLOCKS)) { showToast("Paste today's RW news first — the news gate is blind without it"); return; } const n = morningAutoLog(); showToast(n ? `Logged ${n} morning pick${n === 1 ? "" : "s"}` : "Nothing new to log"); renderMorning(); }
 // Mark a Morning pick as sent to Discord, in the Morning log AND on its Tracker copy (price/book at send time; first send sticks).
 function _mStampDiscord(picks) {
   const at = new Date().toISOString();
@@ -28055,7 +28073,7 @@ function _mAnchorMini(r) {
 })();
 // Why a pick is held back, as a short badge: OUT is dim (not a decision), Q / GTD / D / P and lineup / rotation notes are what matters.
 function _mNewsBadge(r) {
-  const w = String(r.newsWhy || ""); if (!w) return "";
+  const w = String(r.newsWhy || r.newsNote || ""); if (!w) return "";
   const t = w.toLowerCase();
   const k = /b2b|back-to-back/.test(t) ? ["B2B", "#fbbf24", "#fbbf2488"]
     : /\b(out|o\))/.test(t) && !/doubtful|questionable|gtd|probable/.test(t) ? ["OUT", "#6b7380", "#6b738044"]
@@ -29770,7 +29788,7 @@ let _mAutoSendTimer = null, _mAutoSending = false;
 function _mTipoffAutoSendSoon() { if (MORNING_PROFILE !== "tipoff" || !tipoffAutoSendOn()) return; clearTimeout(_mAutoSendTimer); _mAutoSendTimer = setTimeout(() => { _mTipoffAutoSend().catch(e => console.warn("[auto send]", e)); }, 4000); }
 async function _mTipoffAutoSend() {
   if (MORNING_PROFILE !== "tipoff" || !tipoffAutoSendOn() || _mAutoSending) return;
-  if (!morningNewsLoadedAt()) { showToast("AUTO SEND waiting: today's RW news is not loaded"); return; }
+  if (!morningNewsLoadedAt() && TIPOFF_NEWS_BLOCKS) { showToast("AUTO SEND waiting: today's RW news is not loaded"); return; }
   for (let i = 0; i < 40 && _mChecking; i++) await new Promise(r => setTimeout(r, 500));   // the range check after the import finishes first
   const sent = _mAutoSent().games, sel = morningGamesSel.size ? [...morningGamesSel] : null;
   const ready = _mTipoffCompleteGames().filter(g => !sent.includes(g) && (!sel || sel.includes(g)));
