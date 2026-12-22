@@ -91,6 +91,7 @@ const SIM_WINDOW_MS = 3 * 3600 * 1000, EXPORT_WINDOW_MS = 60 * 1000;
 const parseOurName = name => { const m = String(name || "").split(/[\\/]/).pop().match(/^([A-Za-z0-9]+?)(?:PS)?-(?:MASTER-)?(NBA|NFL)\b/i); return m ? { src: m[1].toUpperCase(), sport: m[2].toUpperCase() } : null; };
 const setTag = t => String(t || "").toUpperCase().replace(/[^A-Z0-9]+/g, "").replace(/SIM$/, "").slice(0, 24);   // "RG" → RG, "Saber v2" → SABERV2
 const simName = (src, sport) => `${src}SIM-${sport} ${clock()}.csv`;
+const SIM_DIR = "Sims";   // sim exports get their own folder inside the labeled-files folder: Downloads/PropShop/Sims/RGSIM-NBA 2.31pm.csv
 let pendingExport = null;   // { src, sport, at } from the click, used by the download that follows within a minute
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg) return;
@@ -124,7 +125,7 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
     const u = ex || up;
     if (!u) { suggest(); return; }
     const folder = String(s.folder || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 60);
-    suggest({ filename: (folder ? folder + "/" : "") + simName(u.src, u.sport), conflictAction: "uniquify" });
+    suggest({ filename: (folder ? folder + "/" : "") + SIM_DIR + "/" + simName(u.src, u.sport), conflictAction: "uniquify" });
   });
   return true;   // suggest() is called asynchronously
 });
@@ -169,7 +170,7 @@ async function handleSim(it, name, text, cfg) {
   const want = best.src + "SIM-NBA";
   if (name.toUpperCase().startsWith(want + " ")) return;                                  // already carries the right source
   const folder = String(cfg.folder || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 60);
-  const fname = simName(best.src, "NBA"), outPath = (folder ? folder + "/" : "") + fname;
+  const fname = simName(best.src, "NBA"), outPath = (folder ? folder + "/" : "") + SIM_DIR + "/" + fname;
   ownNames.push(outPath);
   const newId = await dDownload({ url: "data:text/csv;charset=utf-8," + encodeURIComponent(text), filename: outPath, conflictAction: "uniquify", saveAs: false });
   if (newId == null) { ownNames.pop(); return; }                                          // could not write it: the export stays as it is

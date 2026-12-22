@@ -37,16 +37,37 @@
   const setNative = (el, v) => { const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value"); if (d && d.set) d.set.call(el, v); else el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); };
   const labelOf = el => { let t = [el.getAttribute("placeholder"), el.getAttribute("aria-label"), el.getAttribute("name"), el.id].filter(Boolean).join(" "); try { if (el.labels) [...el.labels].forEach(l => { t += " " + l.textContent; }); } catch (e) {} const fc = el.closest('[class*="FormControl"], [class*="TextField"], [class*="form-group"], [class*="field"]'); if (fc) { const l = fc.querySelector("label, legend"); if (l) t += " " + l.textContent; } return t.toLowerCase(); };
   // theprop.shop's upload dialog ("Map CSV columns to data fields"): its first field is labelled "Projection name".
-  const mapDialog = () => [...document.querySelectorAll('[role="dialog"], [class*="MuiDialog-paper"]')].find(d => /Map CSV columns/i.test(d.textContent || "")) || null;
-  let lastFile = "";
-  function projNameField() {
-    const d = mapDialog(); if (!d) return null;
-    const lab = [...d.querySelectorAll("label")].find(l => /^\s*Projection name\s*\*?\s*$/i.test(l.textContent || ""));
+  const PN = /projection\s*(set\s*)?name/i;
+  const mapDialog = () => { const ds = [...document.querySelectorAll('[role="dialog"], [class*="MuiDialog-paper"]')]; return ds.find(d => /Map CSV columns/i.test(d.textContent || "")) || ds.find(d => [...d.querySelectorAll("label")].some(l => PN.test(l.textContent || ""))) || null; };
+  let lastFile = "", lastFileAt = 0;
+  // The dialog's "Projection name" box, whatever is in it.
+  function projNameEl(d) {
+    const lab = [...d.querySelectorAll("label")].find(l => PN.test(l.textContent || ""));
     const el = (lab && lab.htmlFor && document.getElementById(lab.htmlFor)) || (lab && lab.parentElement && lab.parentElement.querySelector("input")) || d.querySelector('input[type="text"], input:not([type])');
-    if (!el || el.disabled || el.readOnly) return null;
-    const v = (el.value || "").trim(), stem = lastFile.replace(/\.csv$/i, "").trim();
-    return (!v || (stem && (v === stem || v === lastFile))) ? el : null;   // empty, or the site's own default of the file name; never something you typed
+    return el && !el.disabled && !el.readOnly ? el : null;
   }
+  // Every time that dialog opens, its name box is set for you: the source of the file ("RG-NBA 9.10am.csv" -> RG) when the file is one of ours,
+  // otherwise EMPTY with the cursor in it, so whatever the site put there (the last set's name, the file name) never has to be deleted by hand.
+  // The file is known from the picker / drop, or failing that from the name the site itself shows in the box or the dialog. It only acts in the
+  // first moments after the dialog opens and stops for good the instant you type in the box.
+  const dlgAt = new WeakMap(), dlgSrc = new WeakMap(), typedIn = new WeakSet();
+  document.addEventListener("input", e => { if (e.isTrusted && e.target && e.target.tagName === "INPUT") typedIn.add(e.target); }, true);
+  function fixDialog() {
+    const d = mapDialog(); if (!d) return false;
+    const first = !dlgAt.has(d); if (first) dlgAt.set(d, Date.now());
+    if (Date.now() - dlgAt.get(d) > 2500) return true;                                   // settled: yours from here on
+    const el = projNameEl(d); if (!el) return true; if (typedIn.has(el)) return true;
+    const inText = ((d.textContent || "").match(/[A-Za-z0-9]+?(?:PS)?-(?:MASTER-)?(?:NBA|NFL)\b[^\n"<>]{0,24}?\.csv/i) || [""])[0];
+    const src = dlgSrc.get(d) || (Date.now() - lastFileAt < 120000 && srcOf(lastFile)) || srcOf(el.value) || srcOf(inText) || "";
+    if (src) dlgSrc.set(d, src);                                                         // once known it stays for this dialog
+    if ((el.value || "") !== src) setNative(el, src);
+    if (first || document.activeElement !== el) { try { el.focus(); if (src && el.select) el.select(); } catch (e) {} }
+    if (first) badge(src ? "Projection name: " + src : "Projection name cleared \u2014 type it");
+    return true;
+  }
+  { let q = false; const run = () => { q = false; try { fixDialog(); } catch (e) {} };
+    const start = () => { try { new MutationObserver(() => { if (!q) { q = true; setTimeout(run, 30); } }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["value"] }); } catch (e) {} };
+    start(); setInterval(() => { const d = mapDialog(); if (d && (!dlgAt.has(d) || Date.now() - dlgAt.get(d) < 2600)) run(); }, 200); }
   // ENTER confirms that dialog (same as pressing Confirm), unless a dropdown list is open or you are on Cancel / Reset.
   document.addEventListener("keydown", e => {
     if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
@@ -59,8 +80,7 @@
     e.preventDefault(); e.stopPropagation(); ok.click();
   }, true);
   function nameField() {
-    const pn = projNameField(); if (pn) return pn;
-    if (mapDialog()) return null;                                                         // the dialog is open and its name is already set
+    if (mapDialog()) return null;                                                         // that dialog's name box is handled by fixDialog
     const inputs = [...document.querySelectorAll('input[type="text"], input:not([type]), textarea')].filter(el => !el.disabled && !el.readOnly && el.offsetParent !== null && !el.value);
     const ok = el => { const l = labelOf(el); if (/search|player|filter|line|odds|min|pts|reb|ast/.test(l)) return false; const inDialog = !!el.closest('[role="dialog"], [role="alertdialog"], [class*="Dialog"], [class*="Modal"], [class*="modal"], [class*="Popover"]'); return /projection\s*set|set\s*name|\bname\b|\btitle\b|\blabel\b/.test(l) || (inDialog && !/search/.test(l)); };
     return inputs.find(ok) || null;
@@ -68,7 +88,7 @@
   let fillStop = null;
   function autofill(src) {
     if (fillStop) fillStop();
-    const tryFill = () => { const el = nameField(); if (!el) return false; setNative(el, src); try { el.focus(); el.select && el.select(); } catch (e) {} badge("Projection set named " + src); return true; };
+    const tryFill = () => { if (mapDialog()) { fixDialog(); return true; } const el = nameField(); if (!el) return false; setNative(el, src); try { el.focus(); el.select && el.select(); } catch (e) {} badge("Projection set named " + src); return true; };
     if (tryFill()) return;
     const mo = new MutationObserver(() => { if (tryFill()) stop(); }); const t = setTimeout(() => stop(), 20000);   // the prompt can appear a moment after the upload
     const stop = () => { try { mo.disconnect(); } catch (e) {} clearTimeout(t); fillStop = null; }; fillStop = stop;
@@ -77,7 +97,7 @@
   // the file loaded into the sim: names the set, and names the export if the set can't be read later
   // the source of one of our files, read from its name right away (the site may ask for the set's name before the background script answers)
   const srcOf = name => { const m = String(name || "").split(/[\\/]/).pop().match(/^([A-Za-z0-9]+?)(?:PS)?-(?:MASTER-)?(NBA|NFL)\b/i); return m ? m[1].toUpperCase() : ""; };
-  const mark = name => { lastFile = String(name || "").split(/[\\/]/).pop(); const src = srcOf(name); try { const d = document.documentElement.dataset; if (src) { d.psExtSrc = src; d.psExtAt = String(Date.now()); } else delete d.psExtSrc; } catch (e) {} if (src) autofill(src); };
+  const mark = name => { lastFile = String(name || "").split(/[\\/]/).pop(); lastFileAt = Date.now(); const src = srcOf(name); try { const d = document.documentElement.dataset; if (src) { d.psExtSrc = src; d.psExtAt = String(Date.now()); } else delete d.psExtSrc; } catch (e) {} if (src) autofill(src); };
   const loaded = name => say({ type: "ps-upload", name: String(name || "") }, r => { if (r && r.src) { badge("Loaded: " + r.src + " " + r.sport); } });
   document.addEventListener("change", e => { const t = e.target; if (t && t.type === "file" && t.files && t.files.length) { mark(t.files[0].name); loaded(t.files[0].name); } }, true);
   document.addEventListener("drop", e => { const f = e.dataTransfer && e.dataTransfer.files; if (f && f.length) { mark(f[0].name); loaded(f[0].name); } }, true);
@@ -94,12 +114,24 @@
     const r = tb.rows; return r.length + "|" + (r[0] ? r[0].textContent : "") + "|" + (r[r.length - 1] ? r[r.length - 1].textContent : "");
   };
   const busy = () => { const run = btn(/^Run simulation/i) || btn(/simulat|running|loading/i); return !!document.querySelector('[role="progressbar"], [class*="CircularProgress"], [class*="LinearProgress"], [class*="Skeleton"], [aria-busy="true"]') || !!(run && (run.disabled || !/^Run simulation\s*$/i.test((run.textContent || "").trim()))); };
+  // An error the page is showing: an alert / toast / snackbar (or any error-styled message) whose text reads like a failure. A sim that ends in
+  // one of these is NOT exported: the results table would still hold the previous run. Errors already on the page before Run don't count.
+  const ERR_RE = /\b(error|failed|failure|unable to|could not|couldn't|can't|cannot|something went wrong|invalid|not found|timed? ?out|try again)\b/i;
+  const errorsNow = () => { const out = new Set();
+    document.querySelectorAll('[role="alert"], [role="alertdialog"], [class*="MuiAlert"], [class*="Snackbar"], [class*="Toastify"], [class*="toast"], [class*="Toast"], [class*="error"], [class*="Error"]').forEach(el => {
+      if (el.id === "ps-ext-badge" || el.closest("table, form, [role=dialog] form") || el.offsetParent === null && getComputedStyle(el).position !== "fixed") return;
+      const t = (el.textContent || "").replace(/\s+/g, " ").trim(); if (!t || t.length > 300) return;
+      const cls = String(el.className && el.className.baseVal != null ? el.className.baseVal : el.className || "");
+      if (ERR_RE.test(t) || /MuiAlert-(standard|filled|outlined)Error|colorError|severity-error|toast.*error|Toastify__toast--error/i.test(cls)) out.add(t.slice(0, 120)); });
+    return out; };
   let autoStop = null;
   function watchRun() {
     if (autoStop) autoStop();
     const before = resultsSig(), t0 = Date.now(); let moved = false, quietSince = 0;
+    const errBefore = errorsNow();
     const iv = setInterval(() => {
       if (Date.now() - t0 > 5 * 60000) { stop(); return; }
+      { let bad = ""; try { errorsNow().forEach(t => { if (!bad && !errBefore.has(t)) bad = t; }); } catch (e) {} if (bad) { stop(); badge("Sim error \u2014 nothing exported: " + bad.slice(0, 80)); return; } }
       const sig = resultsSig(), b = busy();
       if (b || sig !== before) moved = true;
       if (!moved || b || !sig) { quietSince = 0; last = sig; return; }

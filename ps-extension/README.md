@@ -60,3 +60,8 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 - Auto export: after you press Run simulation, Export to CSV is pressed for you once the run finishes (popup switch "Auto export when a PropShop sim finishes", on by default). The file is named from the Projection Set box as before.
 - Upload dialog ("Map CSV columns to data fields"): the Projection name box is filled with the source of the file you loaded (RG, STOK, SABER...) when it is empty or holds the file's own name. Anything you typed is left alone.
 - Enter in that dialog presses Confirm. Not while a dropdown list is open, and Enter on Cancel / Reset still does that button.
+
+## 3.1
+- **Projection name on upload**: every time the "Map CSV columns to data fields" dialog opens, the name box is set for you. One of our files ("RG-NBA 9.10am.csv") puts in the source (RG). Any other file leaves the box empty with the cursor in it. It replaces whatever the site put there, works even when the site opens the file without a normal file picker, and stops the moment you type.
+- **Sims folder**: sim exports are saved in `Sims` inside the labeled-files folder (Downloads/PropShop/Sims/RGSIM-NBA 2.31pm.csv).
+- **No export on a sim error**: if the page shows an error (alert / toast) after Run simulation, auto export does nothing, so the previous run's results are not saved as a new sim.
