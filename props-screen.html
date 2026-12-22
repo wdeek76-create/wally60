@@ -2864,6 +2864,7 @@ function dkTrio(list, keyOf=b=>b.key){
   const at=list.slice(0,i).filter(b=>!DK_TRIO.includes(keyOf(b))).length;
   return [...rest.slice(0,at), ...trio, ...rest.slice(at)];
 }
+const deepMid = o => { const d=o?.deep_link; const u=[d?.desktop,d?.ios,d?.android,typeof d==='string'?d:null].filter(Boolean).join(' '); const m=/market_?id[s]?(?:%5B%5D|\[\])?=([\w.%-]+)/i.exec(u); return m?decodeURIComponent(m[1]):null; };
 function bookBoard(rows){
   const by={};
   const m5=mode5On();
@@ -2889,7 +2890,9 @@ function bookBoard(rows){
       // the milestone ("15+") copy: an alt (not main) row, or one from a market with no Under at this line
       const anyMain=cands.some(o=>o.is_main===true);
       const dupLbl=o=>{ if(sd!=='over' || o.points==null) return sd==='under'?`U${o.points??''}`:'Alt';
-        const ms=(anyMain && o.is_main===false) || !uMk.has(o.market) || /milestone|to score|\+/i.test(String(o.name||o.selection||'')); return ms?`${Math.ceil(Number(o.points))}+`:`O${o.points}`; };
+        // best tell: FanDuel's O/U Over shares its marketId with the Under; the milestone is its own market
+        const mid=deepMid(o), uMids=new Set(at.filter(x=>sideOf(x)==='under').map(deepMid).filter(Boolean));
+        const ms = mid && uMids.size ? !uMids.has(mid) : ((anyMain && o.is_main===false) || !uMk.has(o.market) || /milestone|to score|\+/i.test(String(o.name||o.selection||''))); return ms?`${Math.ceil(Number(o.points))}+`:`O${o.points}`; };
       b[sd+'Dup'] = (!b.ex && top && tdl) ? cands.filter(o=>o!==top && deepLinkFor(o) && deepLinkFor(o)!==tdl)
         .filter((o,i,a)=>a.findIndex(x=>deepLinkFor(x)===deepLinkFor(o))===i)
         .map(o=>({ dl:deepLinkFor(o), lbl:dupLbl(o), price:Number(o.price) })) : [];
@@ -3695,7 +3698,7 @@ function initMarketScroll(mkeys, startIdx){
     const mk=mkeys[curMktIdx];
     if(mk&&current){ renderGstripDock(current,mk); const who=current; clearTimeout(pfT); pfT=setTimeout(()=>{ if(current!==who) return; ensureHist(who,mk).then(rows=>{ if(current!==who||!rows||!rows.length) return; const c=`${who.key}|${mk}`; if(document.querySelector(`.mk[data-ctx="${c}"]`)) rerenderCard(who,c); }); },350); }
   };
-  const go=(i,smooth)=>{ curMktIdx=clamp(i); sc.scrollTo({left:curMktIdx*sc.clientWidth,behavior:smooth?'smooth':'auto'}); paint(); };
+  const go=(i,smooth)=>{ curMktIdx=clamp(i); sc.scrollTo({left:curMktIdx*sc.clientWidth,behavior:smooth?'smooth':'auto'}); paint(); if(current) fdAllWarm(current, pMkeys(current)[curMktIdx]); };
   window.gotoMarket=go;
   let st;
   sc.addEventListener('scroll',()=>{ clearTimeout(st); st=setTimeout(()=>{ if(!sc.isConnected) return;   // an old player's slider settling must not move the new one
@@ -3737,6 +3740,7 @@ function lineForMarket(p, mkey, rows, memo){
 }
 function marketCardHtml(p, mkey){
   const ctx=`${p.key}|${mkey}`; const pt=ptFor(p,mkey);
+  if(p===current && pMkeys(p)[curMktIdx]===mkey) fdAllWarm(p,mkey);   // FanDuel's O/U + milestone copies of this line
   const mainLine=lineForMarket(p,mkey);
   // the line you're looking at is pinned the first time the card draws -- when the market moves later the
   // card stays on it (an "Alt line · consensus X" tag shows the new number; Back jumps to it)
@@ -4229,11 +4233,27 @@ async function ensureAlts(p, mkey){
 const pasteMgm = (p,mkey) => { if(bookMode!==3 || !mode5On()) return []; const bm=bookMode; bookMode=false; let ck; try{ ck=`${p.fixtureId}|${marketNamesFor(p,mkey).join(',')}`; } finally{ bookMode=bm; }
   const x=qarbExtraCache[ck]; if(!x) ensureQarbExtras(p,mkey).catch(()=>{}); return (x||[]).filter(o=>canonBook(o.sportsbook)==='betmgm'); };
 const cardSrc = (p,mkey,ctx,store) => { const base=(store||mainStore).sel[ctx]==null ? mainRows : (altCache[altKey(p,mkey)]||mainRows); const mg=pasteMgm(p,mkey); return mg.length ? [...base, ...mg] : base; };
+// FanDuel's every line for the market on screen (main AND alt/milestone): FD lists Over 14.5 in its
+// O/U market and "15+" in its milestone market at different prices, and the main-line data only
+// carries one of them. One small FD-only fetch per market, refreshed every 20s while you look.
+const fdAllCache = {}, fdAllBusy = {};
+function fdAllWarm(p, mkey){ if(!p || p.isGame || bookMode===1) return; const names=marketNamesFor(p,mkey); if(!names.length) return;
+  const ck=`${p.fixtureId}|${names.join(',')}`, c=fdAllCache[ck]; if((c && Date.now()-c.at<20e3) || fdAllBusy[ck]) return;
+  fdAllBusy[ck]=true;
+  ooBk(['FanDuel'],{fixture_id:[p.fixtureId],sportsbook:['FanDuel'],market:names}).then(r=>{
+    const rows=(r?.data?.[0]?.odds||[]).filter(o=>canonBook(o.sportsbook)==='fanduel'); rows.forEach(o=>{ o._fx=p.fixtureId; });
+    const had=c?.rows?.length||0; fdAllCache[ck]={ rows, at:Date.now() };
+    if((rows.length||had) && current===p){ const ctx=`${p.key}|${mkey}`; if(document.querySelector(`.mk[data-ctx="${ctx}"]`)) rerenderCard(p,ctx); }
+  }).catch(()=>{}).finally(()=>{ delete fdAllBusy[ck]; }); }
+const fdAllRows = (p,mkey) => { const names=marketNamesFor(p,mkey); return names.length ? (fdAllCache[`${p.fixtureId}|${names.join(',')}`]?.rows||[]) : []; };
 function cardRows(p, mkey, ctx, store){
   store = store || mainStore;
   const sel=store.sel[ctx];
   const rows=rowsFor(p,mkey,cardSrc(p,mkey,ctx,store));
-  if(sel!=null) return rows.filter(o=>Number(o.points)===Number(sel));
+  if(sel!=null){ const at=rows.filter(o=>Number(o.points)===Number(sel));
+    // add FanDuel's other copy of this line (O/U vs milestone) when the board only had one
+    const fd=rowsFor(p,mkey,fdAllRows(p,mkey)).filter(o=>Number(o.points)===Number(sel)), seen=new Set(at.filter(o=>canonBook(o.sportsbook)==='fanduel').map(o=>deepLinkFor(o)||`${sideOf(o)}|${o.price}`));
+    return fd.length ? at.concat(fd.filter(o=>{ const k=deepLinkFor(o)||`${sideOf(o)}|${o.price}`; if(seen.has(k)) return false; seen.add(k); return true; })) : at; }
   // Default board: every book at the ONE shared consensus line -- showing each book's own native
   // line side by side (26.5 next to 27.5 next to 28.5) reads as noise, not a real best-to-worst
   // board. Anything even slightly off the consensus goes to its own alt line instead.
