@@ -65,3 +65,7 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 - **Projection name on upload**: every time the "Map CSV columns to data fields" dialog opens, the name box is set for you. One of our files ("RG-NBA 9.10am.csv") puts in the source (RG). Any other file leaves the box empty with the cursor in it. It replaces whatever the site put there, works even when the site opens the file without a normal file picker, and stops the moment you type.
 - **Sims folder**: sim exports are saved in `Sims` inside the labeled-files folder (Downloads/PropShop/Sims/RGSIM-NBA 2.31pm.csv).
 - **No export on a sim error**: if the page shows an error (alert / toast) after Run simulation, auto export does nothing, so the previous run's results are not saved as a new sim.
+
+## 3.2
+- **After updating the extension, refresh the theprop.shop tab.** A tab that was open during the update keeps the old copy, which can no longer name files or auto export. That tab now shows a red note saying so instead of silently doing nothing.
+- **Enter runs the simulation**: same as pressing "Run simulation". Not inside a dialog, a dropdown or a multi-line box, and not while a button has the focus.

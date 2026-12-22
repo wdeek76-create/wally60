@@ -2,7 +2,11 @@
 // script, so the sim results are saved under that name ("RG" selected → "RGSIM-NBA 2.31pm.csv") instead of "simulation_results.csv".
 // If the set can't be read, the projections file you last loaded there (file picker or drag-and-drop) names it instead.
 (function () {
-  const say = (msg, cb) => { try { chrome.runtime.sendMessage(msg, r => { void chrome.runtime.lastError; if (cb) cb(r); }); } catch (e) {} };
+  // After the extension is reloaded / updated, a tab that was already open keeps this OLD copy, cut off from the extension: nothing is named
+  // and auto export goes quiet. That is said out loud instead: refresh the page once and the new copy takes over.
+  const alive = () => { try { return !!(chrome.runtime && chrome.runtime.id); } catch (e) { return false; } };
+  const stale = () => { if (alive()) return false; try { badge("PropShop extension was updated \u2014 refresh this page (F5) to turn it back on", true); } catch (e) {} return true; };
+  const say = (msg, cb) => { if (stale()) return; try { chrome.runtime.sendMessage(msg, r => { void chrome.runtime.lastError; if (cb) cb(r); }); } catch (e) { stale(); } };
   const sport = () => { const t = (document.title + " " + ((document.querySelector("h1,h2,h3,h4") || {}).textContent || "") + " " + location.pathname).toUpperCase(); return /\bNFL\b/.test(t) ? "NFL" : /\bNBA\b/.test(t) ? "NBA" : ""; };
 
   // The value showing in the "Projection Set" picker: the label's own form control, whatever kind of dropdown the site uses.
@@ -62,7 +66,7 @@
     if (src) dlgSrc.set(d, src);                                                         // once known it stays for this dialog
     if ((el.value || "") !== src) setNative(el, src);
     if (first || document.activeElement !== el) { try { el.focus(); if (src && el.select) el.select(); } catch (e) {} }
-    if (first) badge(src ? "Projection name: " + src : "Projection name cleared \u2014 type it");
+    if (first && !stale()) badge(src ? "Projection name: " + src : "Projection name cleared \u2014 type it");
     return true;
   }
   { let q = false; const run = () => { q = false; try { fixDialog(); } catch (e) {} };
@@ -148,13 +152,25 @@
   document.addEventListener("click", e => {
     const b = e.target && e.target.closest && e.target.closest("button");
     if (!b || !/^Run simulation/i.test((b.textContent || "").trim())) return;
+    if (stale()) return;
     try { chrome.storage.local.get({ autoExport: true, enabled: true }, s => { void chrome.runtime.lastError; if (s && s.autoExport && s.enabled) watchRun(); }); } catch (err) {}
   }, true);
 
+  // ENTER runs the simulation (same as pressing "Run simulation"): anywhere on the page except inside a dialog, a multi-line box, an open
+  // dropdown, or while a button / link has the focus (Enter there does what that control does). Nothing happens while a run is under way.
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || e.repeat || e.defaultPrevented) return;
+    if (document.querySelector('[role="dialog"], [role="alertdialog"], [class*="MuiDialog-paper"], [role="listbox"], [role="menu"]')) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('textarea, button, a, select, [role="button"], [role="combobox"], [contenteditable="true"], [contenteditable=""]')) return;
+    const run = btn(/^Run simulation\s*$/i); if (!run || run.disabled) return;
+    e.preventDefault(); run.click();
+  }, true);
+
   let hideT = null;
-  function badge(text) {
+  function badge(text, sticky) {
     let el = document.getElementById("ps-ext-badge");
     if (!el) { el = document.createElement("div"); el.id = "ps-ext-badge"; el.style.cssText = "position:fixed;left:12px;bottom:12px;z-index:2147483647;background:#0c0d10;color:#fff;border:1px solid #a78bfa;border-radius:10px;padding:6px 12px;font:700 12px -apple-system,Segoe UI,Roboto,sans-serif;box-shadow:0 6px 18px rgba(0,0,0,.35);cursor:pointer;"; el.onclick = () => el.remove(); document.documentElement.appendChild(el); }
-    el.textContent = text; clearTimeout(hideT); hideT = setTimeout(() => { try { el.remove(); } catch (e) {} }, 6000);
+    el.textContent = text; clearTimeout(hideT); el.style.borderColor = sticky ? "#f87171" : "#a78bfa"; if (!sticky) hideT = setTimeout(() => { try { el.remove(); } catch (e) {} }, 6000);
   }
 })();
