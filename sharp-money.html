@@ -287,10 +287,49 @@ details.shset[open]>summary{margin-bottom:8px;color:var(--text)}
 <main id="view"></main>
 <div class="toast" id="toast"></div>
 <script>
+// ── Big storage: the tracker, in-game bets and record live in IndexedDB (the browser's database --
+// hundreds of MB, not the ~5 MB localStorage every tool opened from the same place shares), so the
+// tracker can't run out of room. Loaded before the page starts so everything reads it like before.
+(()=>{
+  const KEYS=['sm_tracked','nbal_tracked','sm_record'];
+  const B=window.SMBIG={ keys:new Set(KEYS), cache:{}, ok:false, db:null, pend:{}, t:null,
+    has:k=>B.keys.has(k) && B.ok && Object.prototype.hasOwnProperty.call(B.cache,k),
+    put(k,v){ B.cache[k]=v; B.pend[k]=v; clearTimeout(B.t); return new Promise(res=>{ B.t=setTimeout(()=>B.flush().then(res),250); }); },
+    flush(){ const items=Object.entries(B.pend); B.pend={}; if(!items.length || !B.db) return Promise.resolve(true);
+      return new Promise(res=>{ try{ const tx=B.db.transaction('kv','readwrite'); const st=tx.objectStore('kv'); items.forEach(([k,v])=>st.put(v,k));
+        tx.oncomplete=()=>{ items.forEach(([k])=>{ try{ localStorage.removeItem(k); localStorage.removeItem('smbig_fb_'+k); }catch(e){} }); res(true); };
+        tx.onerror=tx.onabort=()=>{ items.forEach(([k,v])=>{ try{ localStorage.setItem(k,v); localStorage.setItem('smbig_fb_'+k,'1'); }catch(e){} }); res(false); };
+      }catch(e){ res(false); } }); } };
+  window.addEventListener('pagehide',()=>{ clearTimeout(B.t); B.flush(); });
+  document.addEventListener('visibilitychange',()=>{ if(document.hidden){ clearTimeout(B.t); B.flush(); } });
+  try{ navigator.storage?.persist?.(); }catch(e){}
+  let started=false; const start=()=>{ if(started) return; started=true;
+    const sc=document.createElement('script'); sc.textContent=document.getElementById('smMain').textContent; document.body.appendChild(sc); };
+  setTimeout(start, 2500);   // database never answered: run on localStorage like before
+  try{ const rq=indexedDB.open('sharp-money',1);
+    rq.onupgradeneeded=()=>rq.result.createObjectStore('kv');
+    rq.onerror=()=>start();
+    rq.onsuccess=()=>{ const db=rq.result; if(started){ db.close(); return; }
+      try{ const tx=db.transaction('kv','readonly'), st=tx.objectStore('kv'); const got={};
+        KEYS.forEach(k=>{ const g=st.get(k); g.onsuccess=()=>{ if(g.result!=null) got[k]=g.result; }; });
+        tx.oncomplete=()=>{ if(started) return; B.db=db; B.ok=true;
+          KEYS.forEach(k=>{ let ls=null; try{ ls=localStorage.getItem(k); }catch(e){}
+            const fb=(()=>{ try{ return localStorage.getItem('smbig_fb_'+k)==='1'; }catch(e){ return false; } })();
+            // a localStorage copy wins only if it's the old (pre-database) one or a fallback written when the database failed
+            const v = ls!=null && (got[k]==null || fb) ? ls : got[k];
+            if(v!=null){ B.cache[k]=v; if(ls!=null) B.pend[k]=v; } });
+          B.flush(); start(); };
+        tx.onerror=()=>start();
+      }catch(e){ start(); } };
+  }catch(e){ start(); }
+})();
+</script>
+<script id="smMain" type="text/plain">
 // Sharp Money -- FanDuel vs the exchanges (ProphetX / Novig / Kalshi). Scans NFL / NBA / WNBA / NHL
 // nonstop while open, pings + posts to Discord on new sharp sides, and keeps its own tracker.
 // The odds helpers below are the same code PocketMarket (props-screen.html) uses.
-const LS = { get:(k,d)=>{ try{ const v=localStorage.getItem(k); return v==null?d:v; }catch(e){ return d; } }, set:(k,v)=>{ try{ localStorage.setItem(k,v); return true; }catch(e){
+const SMB = window.SMBIG || { keys:new Set(), has:()=>false };
+const LS = { get:(k,d)=>{ if(SMB.has(k)){ const v=SMB.cache[k]; return v==null?d:v; } try{ const v=localStorage.getItem(k); return v==null?d:v; }catch(e){ return d; } }, set:(k,v)=>{ if(SMB.ok && SMB.keys.has(k)){ SMB.put(k,String(v)); return true; } try{ localStorage.setItem(k,v); return true; }catch(e){
     // storage full (all tools opened from the same place share ~5 MB): drop the prop screen's odds caches
     // (they're rebuilt on the next load) and try once more -- never lose a bet or a webhook to a cache
     try{ Object.keys(localStorage).filter(x=>x.startsWith('props_cache_')).forEach(x=>localStorage.removeItem(x)); localStorage.setItem(k,v); return true; }catch(e2){ return false; } } } };
@@ -3241,7 +3280,8 @@ async function nlRefreshTracked(){
 // Auto-backup to Discord: the same full backup (every bet, webhook and setting) posted as a .json file
 // to a private channel -- once a day, and again whenever 10+ bets were added since the last one.
 // If the page ever comes up empty: download the latest file from that channel, tap Import backup.
-const smBackupJson = () => { const data={}; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(k==='oo_book_logos') continue; data[k]=localStorage.getItem(k); } }catch(e){} return JSON.stringify({ tool:'sharp-money', at:new Date().toISOString(), data }); };
+const smAllData = () => { const data={}; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(k==='oo_book_logos' || k.startsWith('smbig_fb_')) continue; data[k]=localStorage.getItem(k); } }catch(e){} if(SMB.ok) SMB.keys.forEach(k=>{ if(SMB.cache[k]!=null) data[k]=SMB.cache[k]; }); return data; };
+const smBackupJson = () => { const data=smAllData(); return JSON.stringify({ tool:'sharp-money', at:new Date().toISOString(), data }); };
 async function smAutoBackup(force){
   const hook=LS.get('sm_backup_hook',''); if(!hook) return false;
   let last={}; try{ last=JSON.parse(LS.get('sm_backup_last','{}'))||{}; }catch(e){}
@@ -3262,7 +3302,7 @@ async function smSetBackupHook(){
   if(v.trim()){ const ok=await smAutoBackup(true); toast(ok?'Backup posted — it will keep posting daily':'Backup post failed — check the URL'); }
 }
 function smBackup(){
-  const data={}; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(k==='oo_book_logos') continue; data[k]=localStorage.getItem(k); } }catch(e){}
+  const data=smAllData();
   const blob=new Blob([JSON.stringify({ tool:'sharp-money', at:new Date().toISOString(), data },null,1)],{type:'application/json'});
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`sharp-money-backup-${etToday()}.json`; document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },500);
   toast(`Backup saved (${Object.keys(data).length} items)`);
@@ -3361,7 +3401,8 @@ function smRestore(){
       if(j?.tool==='sharp-money-tracker'){ smMergeTracker(j); return; }   // a tracker export (from a recap) merges in
       const data=j?.data; if(!data || typeof data!=='object') throw new Error('not a Sharp Money backup');
       if(!confirm(`Restore ${Object.keys(data).length} items from ${j.at?new Date(j.at).toLocaleString():'this file'}? This replaces what's here now.`)) return;
-      Object.entries(data).forEach(([k,v])=>{ try{ localStorage.setItem(k, v); }catch(e){} }); toast('Restored — reloading'); setTimeout(()=>location.reload(),700);
+      const waits=[]; Object.entries(data).forEach(([k,v])=>{ if(SMB.ok && SMB.keys.has(k)) waits.push(SMB.put(k,String(v))); else try{ localStorage.setItem(k, v); }catch(e){} });
+      await Promise.all(waits); toast('Restored — reloading'); setTimeout(()=>location.reload(),700);
     }catch(e){ toast('Import failed: '+e.message); } };
   inp.click();
 }
