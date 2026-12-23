@@ -28005,7 +28005,7 @@ function _boxAgg(games, tg, stats) {
 function boxBump(player, outNames, stat) {
   if (!_box.on || !_box.days.size) return null; const { byP, tg } = _boxIndex();
   const mine = byP.get(resolveNorm(player)); if (!mine || !mine.length) return null; const team = mine[mine.length - 1].t, pg = mine.filter(r => r.t === team); if (pg.length < 2) return null;
-  const stats = [...new Set([String(stat || "PTS").toUpperCase(), "PTS", "REB", "AST", "3PM"])].filter(s => _STAT_PARTS[s]);
+  const stats = [...new Set((Array.isArray(stat) ? stat : [stat || "PTS"]).map(x => String(x).toUpperCase()).concat(["PTS", "REB", "AST", "3PM"]))].filter(s => _STAT_PARTS[s]);
   const outs = []; (outNames || []).forEach(nm => { const k = resolveNorm(nm); if (k === resolveNorm(player) || outs.some(o => o.k === k)) return; const l = (byP.get(k) || []).filter(r => r.t === team); if (l.length) outs.push({ k, name: nm, dates: new Set(l.map(r => r.d)), first: l[0].d }); });
   if (!outs.length) return null;
   const split = set => { const from = set.reduce((a, o) => o.first > a ? o.first : a, ""), g = pg.filter(r => r.d >= from); const wo = g.filter(r => set.every(o => !o.dates.has(r.d))), wi = g.filter(r => set.every(o => o.dates.has(r.d)));
@@ -28048,6 +28048,49 @@ function boxBumpRowHtml(r) {
   } catch (e) { console.warn("[box] bump", e); return ""; }
 }
 window.addEventListener("load", () => { setTimeout(() => { if (_box.on) boxSync(); }, 6000); setInterval(() => { if (_box.on && Date.now() - _box.last > 2 * 3600e3) boxSync(); }, 10 * 60e3); });
+// OUT BUMPS view: every game on the slate, each team's players who are out, and what each teammate has done without them. A player you have
+// an open bet on today is on top, with that bet's stat boxed and the verdict against the line you bet.
+function _boxTeamRoster(team) {
+  const { byP, tg } = _boxIndex(), T = (typeof INTERNAL_TO_ESPN_ABBR !== "undefined" && INTERNAL_TO_ESPN_ABBR[String(team).toUpperCase()]) || String(team).toUpperCase();
+  const dates = []; tg.forEach((v, k) => { if (k.startsWith(T + "|")) dates.push(k.slice(T.length + 1)); }); dates.sort(); if (!dates.length) return [];
+  const since = dates[Math.max(0, dates.length - 8)], out = [];
+  byP.forEach(l => { const r = l[l.length - 1]; if (r.t === T && r.d >= since) out.push(r.p); }); return out;
+}
+function boxGamesViewHtml() {
+  const ctl = boxControlHtml(); if (!_box.on) return ctl + `<div style="font-size:12px;color:#a8b0bb;padding:6px 2px;">Switch OUT BUMPS on to see, game by game, what each player has done in the games his out teammates missed.</div>`;
+  if (!_box.days.size) return ctl + `<div style="font-size:12px;color:#a8b0bb;padding:6px 2px;">${_box.syncing ? "Pulling this season's box scores\u2026 the games fill in when it finishes." : "No box scores saved yet. Press SYNC NOW."}</div>`;
+  let slate = []; try { slate = (_lineupGamesLoad() || []).map(g => ({ key: `${g.away} @ ${g.home}`, at: g.at || 0 })); } catch (e) {}
+  const seen = new Set(slate.map(g => g.key)); MORNING_SRC_KEYS.forEach(k => (morningPs[k] || []).forEach(p => { const gt = _mGameTeams(p.game); if (gt.length === 2 && !seen.has(gt.join(" @ "))) { seen.add(gt.join(" @ ")); slate.push({ key: gt.join(" @ "), at: 0 }); } }));
+  try { if (MORNING_PROFILE === "tipoff" && morningGamesSel.size) slate = slate.filter(g => morningGamesSel.has(g.key)); } catch (e) {}
+  slate.sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
+  if (!slate.length) return ctl + `<div style="font-size:12px;color:#a8b0bb;padding:6px 2px;">No games on the slate yet.</div>`;
+  const today = localYMD(new Date()), myBets = (typeof bets !== "undefined" && Array.isArray(bets) ? bets : []).filter(b => b && b.player && _STAT_PARTS[String(b.stat || "").toUpperCase()] && (!b.result || b.result === "pending") && betDayLocal(b) === today);
+  const COLS = ["PTS", "REB", "AST", "3PM"], sg = v => (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(1), col = v => Math.abs(v) < 0.05 ? "#6b7380" : v > 0 ? "#f87171" : "#4ade80", last = nm => String(nm).trim().split(/\s+/).slice(-1)[0];
+  const th = (t, al) => `<th style="text-align:${al || "right"};padding:5px 8px;font-size:10px;font-weight:800;letter-spacing:.6px;color:#a8b0bb;border-bottom:1px solid #1a1d22;white-space:nowrap;">${t}</th>`;
+  const teamBlock = team => {
+    let outs = []; try { outs = _wmTeamContext(team, "").filter(x => /^(O|OUT)$/.test(x.label)).map(x => x.name); } catch (e) {}
+    const head = `<div style="display:flex;align-items:center;gap:8px;margin:10px 0 6px;">${(() => { try { return teamLogoImg(team, 22) || ""; } catch (e) { return ""; } })()}<span style="font-size:14px;font-weight:800;color:#fff;">${_mEsc(team)}</span>${outs.length ? `<span style="font-size:11px;font-weight:800;color:#fca5a5;border:1px solid #f8717166;background:#f871711a;border-radius:999px;padding:2px 10px;">OUT: ${outs.map(_mEsc).join(", ")}</span>` : `<span style="font-size:11px;color:#6b7380;">nobody listed out</span>`}</div>`;
+    if (!outs.length) return head;
+    const outK = new Set(outs.map(resolveNorm)), lines = [];
+    _boxTeamRoster(team).filter(p => !outK.has(resolveNorm(p))).forEach(p => { const mine = myBets.filter(b => resolveNorm(b.player) === resolveNorm(p)); const b = boxBump(p, outs, [...new Set(mine.map(x => String(x.stat).toUpperCase()).concat(COLS))]); if (!b) return;
+      b.sets.forEach(s => { if (Math.max(s.without.min, s.with.min) >= 10 || mine.length) lines.push({ p, s, mine, together: b.together }); }); });
+    if (!lines.length) return head + `<div style="font-size:11px;color:#a8b0bb;padding:2px 2px 6px;">No games this season with ${outs.map(last).map(_mEsc).join(" / ")} out (or no box scores for them yet).</div>`;
+    lines.sort((a, b) => (b.mine.length ? 1 : 0) - (a.mine.length ? 1 : 0) || b.s.without.min - a.s.without.min);
+    const rows = lines.map(({ p, s, mine }) => { const wo = s.without, wi = s.with, thin = wo.n < 4, hot = new Set(mine.map(x => String(x.stat).toUpperCase())), k = resolveNorm(p);
+      const cell = (v, title, isHot) => `<td title="${title}" style="text-align:right;padding:5px 8px;font:${isHot ? 800 : 600} 12px 'JetBrains Mono','Menlo',monospace;color:${col(v)};${isHot ? `box-shadow:inset 0 0 0 2px ${col(v)};background:${col(v)}1a;border-radius:6px;` : ""}">${sg(v)}</td>`;
+      const betPills = mine.map(bt => { const st = String(bt.stat).toUpperCase(), M = window._boxMin[k] || (bt.expMin > 0 ? Number(bt.expMin) : wo.min), exp = wo.per36[st] * M / 36, line = Number(bt.line), good = bt.ou === "under" ? exp < line : exp > line;
+        return `<span onclick="boxSetMin('${String(p).replace(/'/g, "\\'")}')" title="${wi.per36[st].toFixed(1)} per 36 with \u2192 ${wo.per36[st].toFixed(1)} without (${sg(wo.per36[st] - wi.per36[st])}). Click to change the minutes." style="cursor:pointer;display:inline-flex;gap:5px;align-items:center;border-radius:7px;padding:2px 8px;margin:1px 0 1px 4px;font-size:11px;font-weight:800;white-space:nowrap;border:1px solid ${good ? "#38bdf8" : "#fb923c"};color:${good ? "#7dd3fc" : "#fdba74"};background:${good ? "#38bdf814" : "#fb923c14"};">${good ? "\u2713" : "\u2717"} ${bt.ou === "under" ? "u" : "o"}${line} ${st} <span style="color:#e6edf5;font-weight:600;">\u2248 ${exp.toFixed(1)} at ${Math.round(M)}m</span></span>`; }).join("");
+      return `<tr style="${thin ? "opacity:.6;" : ""}${mine.length ? "background:#ffffff08;" : ""}"><td style="padding:5px 8px;font-size:13px;font-weight:${mine.length ? 800 : 600};color:#fff;white-space:nowrap;">${_mEsc(displayPlayerName(p))}</td>
+        <td style="padding:5px 8px;font-size:11px;color:#a8b0bb;white-space:nowrap;">${s.names.map(last).map(_mEsc).join(" + ")} <span style="color:${thin ? "#fbbf24" : "#6b7380"};">\u00b7 ${wo.n}g${thin ? " thin" : ""}</span></td>
+        <td title="${wi.min.toFixed(1)} with \u2192 ${wo.min.toFixed(1)} without" style="text-align:right;padding:5px 8px;font:600 12px 'JetBrains Mono','Menlo',monospace;color:#e6edf5;white-space:nowrap;">${Math.round(wo.min)} <span style="color:${col(wo.min - wi.min)};">${sg(wo.min - wi.min)}</span></td>
+        ${wo.usg != null && wi.usg != null ? cell(wo.usg - wi.usg, `${wi.usg.toFixed(1)}% with \u2192 ${wo.usg.toFixed(1)}% without`) : `<td></td>`}
+        ${COLS.map(c => cell(wo.per36[c] - wi.per36[c], `${wi.per36[c].toFixed(1)} per 36 with \u2192 ${wo.per36[c].toFixed(1)} without`, hot.has(c))).join("")}
+        <td style="padding:3px 8px;text-align:right;">${betPills}</td></tr>`; }).join("");
+    return head + `<div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;"><thead><tr>${th("PLAYER", "left")}${th("WITHOUT", "left")}${th("MIN")}${th("USG")}${COLS.map(c => th(c + "/36")).join("")}${th("YOUR BET TODAY")}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  };
+  return ctl + `<div style="font-size:11px;color:#a8b0bb;margin-bottom:8px;">Change in each number in the games the out players missed, against the games they played. Red pushes toward the over, green toward the under. Your open bets are on top with their stat boxed.</div>` +
+    slate.map(g => { const gt = _mGameTeams(g.key); return `<div style="border:1px solid #232830;border-radius:12px;padding:10px 14px 12px;margin-bottom:10px;background:#0a0c10;"><div style="font-size:12px;font-weight:800;letter-spacing:.8px;color:#7dd3fc;">${_mEsc(g.key)}${g.at ? ` <span style="color:#a8b0bb;font-weight:600;">\u00b7 ${_mEsc(_gameClock(g.at))}</span>` : ""}</div>${gt.map(teamBlock).join("")}</div>`; }).join("");
+}
 function _mPickCardsHtml(list, cleared) {
   const esc = _mEsc, fo = _mFmtOdds;
   const logo = t => t && typeof teamLogoUrl === "function" ? `<img src="${teamLogoUrl(t)}" alt="" style="width:26px;height:26px;object-fit:contain;" onerror="this.remove()"/>` : "";
@@ -28488,13 +28531,14 @@ function renderMorning() {
 
   // View switcher
   const counts = Object.fromEntries(MORNING_SRC_KEYS.map(k => [k, (morningPs[k] || []).filter(p => statOk(p.stat)).length]));
-  const viewBar = `${boxControlHtml()}<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+  const viewBar = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
     ${btn(`ENSEMBLE (${cleared.filter(r => statOk(r.stat)).length})`, "morningSetView('ensemble')", morningView === "ensemble", "#c4b5fd")}
     ${MORNING_PROFILE === "tipoff" ? btn(`PROPBUILDER (${(pbOnly || []).filter(r => statOk(r.stat)).length})`, "morningSetView('pb')", morningView === "pb", "#38bdf8") : ""}
     ${btn(`NEAR MISSES (${misses.filter(r => statOk(r.stat)).length})`, "morningSetView('misses')", morningView === "misses", "#fbbf24")}
     ${btn(`ALT LINES (${morningAltGroups(statOk).length})`, "morningSetView('lines')", morningView === "lines", "#f472b6")}
     ${btn(`SOLO (${morningSolo.filter(x => statOk(x.stat) && !MORNING_EXTRA_STATS.includes(x.stat)).length})`, "morningSetView('solo')", morningView === "solo", "#38bdf8")}
     ${btn(`EXTRA (${morningShadow.filter(x => x.result === "pending").length})`, "morningSetView('extra')", morningView === "extra", "#a3e635")}
+    ${btn(`OUT BUMPS${_box.on ? "" : " (off)"}`, "morningSetView('bumps')", morningView === "bumps", "#38bdf8")}
     ${MORNING_SRC_KEYS.map(k => btn(`${_mSrc(k).label} (${counts[k]})`, `morningSetView('${k}')`, morningView === k, _mSrc(k).color)).join("")}
     <span style="flex:1;"></span>
     <input id="m-search" value="${_mEsc(morningSearch)}" oninput="morningSearchSet(this.value)" placeholder="search player\u2026" autocomplete="off" spellcheck="false" style="background:#050507;border:1px solid ${morningSearch.trim() ? "#7dd3fc" : "#1a1d22"};color:#e2e8f0;border-radius:6px;padding:5px 10px;font-size:12px;width:150px;"/>
@@ -28518,6 +28562,8 @@ function renderMorning() {
         ${td(`<span data-tip="${r.sourcesAgreed.length}/${r.requiredQual} sources" style="display:inline-flex;gap:2px;align-items:center;">${_mSrcPillsMini(r)}</span>`)}
       </tr>`; }).join("")}</tbody></table></div>` : _mPickCardsHtml(rows.concat(brows), base)}`
       : (pbView ? `<div style="font-size:12px;color:#525a64;padding:8px 0;">No Prop Builder-only picks: every cleared pick has another book at its line.</div>` : `<div style="font-size:12px;color:#525a64;padding:8px 0;">Nothing has cleared yet. An ensemble pick needs all 4 sources (or 3 when the 4th has no row for that player), 3 at ${MORNING_QUAL_EV}%+ EV, the 4th not negative, every projection on the bet's side of the line, and a clean RW news check. Check NEAR MISSES for what's close.</div>`);
+  } else if (morningView === "bumps") {
+    viewBody = boxGamesViewHtml();
   } else if (morningView === "misses") {
     const GATE_SHORT = { oppo: "OPPOSITE SIDE", coverage: "COVERAGE", qual: "EV BAR", worst: "NEGATIVE", proj: "PROJ SIDE", news: "NEWS", cleared: "REJECTED" };
     const rows = misses.filter(r => statOk(r.stat) && _mNameHit(r.player)).slice(0, 150);
