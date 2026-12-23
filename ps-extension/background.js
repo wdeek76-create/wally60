@@ -205,3 +205,38 @@ function removeOriginal(id, name, attempt) {
 function note(title, message) {
   try { chrome.notifications.create({ type: "basic", iconUrl: "icon.png", title, message }); } catch (e) {}
 }
+
+// ── LINEUP PAGES FOR THE NBA BLENDER ─────────────────────────────────────────────────────────────────────────────────────────────────
+// The blender's UPDATE LINEUPS button asks for the RotoGrinders and Tabs lineup pages. Each is opened in a background tab of this browser
+// (so it is your own logged-in session), read as the same text a select-all copy gives, and the tab is closed again. The text goes to the
+// blender tab that asked and nowhere else; nothing is stored.
+const LINEUP_PAGES = { rg: "https://rotogrinders.com/lineups/nba", tabs: "https://app.tabsnba.com/#lineups" };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function pageText() {   // runs inside the page
+  let t = "";
+  try { const sel = window.getSelection(); sel.removeAllRanges(); sel.selectAllChildren(document.body); t = sel.toString(); sel.removeAllRanges(); } catch (e) {}
+  if (!t || t.length < 200) { try { t = document.body.innerText || ""; } catch (e) {} }
+  return t;
+}
+async function grabPage(url) {
+  let tab;
+  try { tab = await chrome.tabs.create({ url, active: false }); } catch (e) { return { err: "could not open the page" }; }
+  let text = "", prev = -1, stable = 0, err = "";
+  try {
+    for (let i = 0; i < 28; i++) {                          // up to ~45 seconds: the page has to load, then stop changing
+      await sleep(i < 2 ? 2500 : 1500);
+      let cur = "";
+      try { const r = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: pageText }); cur = (r && r[0] && r[0].result) || ""; } catch (e) { err = String(e && e.message || e).slice(0, 80); continue; }
+      if (cur.length > 1500 && cur.length === prev) { stable++; if (stable >= 2) { text = cur; break; } } else stable = 0;
+      prev = cur.length; text = cur;
+    }
+  } finally { try { await chrome.tabs.remove(tab.id); } catch (e) {} }
+  if (!text || text.length < 400) return { err: err || "the page came back empty (logged out?)" };
+  return { text };
+}
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (!msg || msg.type !== "psx-lineups") return;
+  const from = (sender && sender.url) || ""; if (!/^https:\/\/nbablender-3\.vercel\.app\//.test(from)) { reply({ rg: { err: "not allowed from this page" }, tabs: { err: "not allowed from this page" } }); return; }
+  Promise.all([grabPage(LINEUP_PAGES.rg), grabPage(LINEUP_PAGES.tabs)]).then(([rg, tabs]) => reply({ rg, tabs })).catch(e => reply({ rg: { err: String(e) }, tabs: { err: String(e) } }));
+  return true;
+});
