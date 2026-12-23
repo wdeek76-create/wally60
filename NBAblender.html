@@ -28010,7 +28010,12 @@ function boxBump(player, outNames, stat) {
   if (!_box.on || !_box.days.size) return null; const { byP, tg } = _boxIndex();
   const mine = byP.get(resolveNorm(player)); if (!mine || !mine.length) return null; const team = mine[mine.length - 1].t, pg = mine.filter(r => r.t === team); if (pg.length < 2) return null;
   const stats = [...new Set((Array.isArray(stat) ? stat : [stat || "PTS"]).map(x => String(x).toUpperCase()).concat(["PTS", "REB", "AST", "3PM"]))].filter(s => _STAT_PARTS[s]);
-  const outs = []; (outNames || []).forEach(nm => { const k = resolveNorm(nm); if (k === resolveNorm(player) || outs.some(o => o.k === k)) return; const l = (byP.get(k) || []).filter(r => r.t === team); if (l.length) outs.push({ k, name: nm, dates: new Set(l.map(r => r.d)), first: l[0].d, mpg: l.reduce((a, r) => a + r.min, 0) / l.length }); });
+  const tDates = []; tg.forEach((v, key) => { if (key.startsWith(team + "|")) tDates.push(key.slice(team.length + 1)); }); tDates.sort();
+  const outs = []; (outNames || []).forEach(on => { const nm = typeof on === "string" ? on : on.name, q = typeof on === "string" ? false : !!on.q, k = resolveNorm(nm); if (k === resolveNorm(player) || outs.some(o => o.k === k)) return; const l = (byP.get(k) || []).filter(r => r.t === team); if (!l.length) return;
+    const dates = new Set(l.map(r => r.d)), mpg = l.reduce((a, r) => a + r.min, 0) / l.length; let streak = 0; for (let i = tDates.length - 1; i >= 0 && !dates.has(tDates[i]); i--) streak++;
+    if (streak >= BOX_LONG_OUT && mpg < BOX_BIG_MIN) return;   // long gone and not a big-minutes player: already in the lines
+    if (!tDates.some(d => d >= l[0].d && !dates.has(d))) return;   // has not missed a game yet (a questionable who always plays): nothing to compare
+    outs.push({ k, name: nm + (q ? " (Q)" : ""), dates, first: l[0].d, mpg }); });
   if (!outs.length) return null; outs.sort((a, b) => b.mpg - a.mpg);   // the out players who play the most come first
   const split = set => { const from = set.reduce((a, o) => o.first > a ? o.first : a, ""), g = pg.filter(r => r.d >= from); const wo = g.filter(r => set.every(o => !o.dates.has(r.d))), wi = g.filter(r => set.every(o => o.dates.has(r.d)));
     return { names: set.map(o => o.name), without: _boxAgg(wo, tg, stats), with: _boxAgg(wi, tg, stats) }; };
@@ -28027,28 +28032,31 @@ function _trkBumpHtml(b) {
     return h ? `<div style="margin:-3px 0 6px 5px;border:1px solid #1a1d22;border-top:none;border-radius:0 0 8px 8px;overflow:hidden;">${h}</div>` : ""; } catch (e) { return ""; }
 }
 function boxSetMin(player) { const k = resolveNorm(player), a = prompt(`Minutes to project ${player} at tonight?\n(blank = back to his average in those games)`, window._boxMin[k] || ""); if (a == null) return; const n = parseFloat(a); if (n > 0 && n <= 48) window._boxMin[k] = n; else delete window._boxMin[k]; _boxRerender(); }
-function _boxOutsFor(r) { try { return _wmTeamContext(r.team, r.player).filter(x => !x.self && /^(O|OUT)$/.test(x.label)).map(x => x.name); } catch (e) { return []; } }
-// the BUMP strip under a pick. r: { player, team, stat, ou, line, expMin }
+// Who is out: the RotoWire injury report when it is loaded (players it has OUT, doubtful or questionable); only when it has nothing at all do the
+// other sources count. A player who has already missed the team's last 5+ games is left out (the lines have long adjusted), unless he is a
+// big-minutes player (30+ a game).
+const BOX_LONG_OUT = 5, BOX_BIG_MIN = 30;
+function _boxOutsFor(r) { try { const ctx = _wmTeamContext(r.team, r.player).filter(x => !x.self && /^(O|OUT|Q|QUESTIONABLE|D|DOUBTFUL|GTD|DTD)$/.test(x.label)); let rwLoaded = false; try { rwLoaded = !!(injuriesByTeam && injuriesByTeam.size > 0); } catch (e) {} return (rwLoaded ? ctx.filter(x => /(^|\+ )RW( \+|$)/.test(x.src)) : ctx).map(x => ({ name: x.name, q: !/^(O|OUT)$/.test(x.label) })); } catch (e) { return []; } }
+window._boxExpanded = new Set();
+function boxToggleOpen(k) { if (window._boxExpanded.has(k)) window._boxExpanded.delete(k); else window._boxExpanded.add(k); _boxRerender(); }
+// the BUMP strip under a pick: ONE line. The verdict first, then the out teammate whose absence matters most for this bet (the worst case for
+// it, from samples of 4+ games when there are any), with the bet's stat, usage and minutes. "+N more" opens the others.
 function boxBumpRowHtml(r) {
   try {
     if (!_box.on || !_box.days.size || !r || !r.player) return ""; const outs = _boxOutsFor(r); if (!outs.length) return "";
-    const b = boxBump(r.player, outs, r.stat); if (!b) return ""; const st = String(r.stat || "").toUpperCase(), line = Number(r.line), k = resolveNorm(r.player), last = nm => String(nm).trim().split(/\s+/).slice(-1)[0];
-    const sg = (v, d) => (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(d == null ? 1 : d), col = v => Math.abs(v) < 0.05 ? "#a8b0bb" : v > 0 ? "#f87171" : "#4ade80";   // red = points to the over, green = to the under
-    const MAXL = 3, more = b.sets.length - MAXL;
-    const rows = b.sets.slice(0, MAXL).map(s => { const wo = s.without, wi = s.with, thin = wo.n < 4, dMin = wo.min - wi.min;
-      const chip = (lab, v, d, hot, title) => `<span title="${title || ""}" style="display:inline-flex;gap:5px;align-items:baseline;border-radius:7px;padding:${hot ? "3px 9px" : "2px 7px"};border:${hot ? "2px" : "1px"} solid ${hot ? col(v) : "#2a303a"};background:${hot ? col(v) + "1f" : "transparent"};font:${hot ? 800 : 700} ${hot ? 13 : 11}px 'JetBrains Mono','Menlo',monospace;"><span style="color:${hot ? "#fff" : "#a8b0bb"};">${lab}</span><span style="color:${col(v)};">${sg(v, d)}</span></span>`;
-      const ttl = s2 => `${wi.per36[s2].toFixed(1)} per 36 with \u2192 ${wo.per36[s2].toFixed(1)} without`;
-      const M = window._boxMin[k] || (r.expMin > 0 ? Number(r.expMin) : wo.min), exp = _STAT_PARTS[st] ? wo.per36[st] * M / 36 : null;
-      const good = exp == null || isNaN(line) ? null : (r.ou === "under" ? exp < line : exp > line), side = r.ou === "under" ? "under" : "over";
-      const verdict = exp == null || isNaN(line) ? "" : `<span onclick="boxSetMin('${String(r.player).replace(/'/g, "\\'")}')" title="Click to change the minutes" style="cursor:pointer;display:inline-flex;gap:6px;align-items:center;border-radius:7px;padding:3px 9px;font-size:12px;font-weight:800;border:1px solid ${good ? "#38bdf8" : "#fb923c"};color:${good ? "#7dd3fc" : "#fdba74"};background:${good ? "#38bdf814" : "#fb923c14"};">${good ? "\u2713 STILL GOOD" : "\u2717 BUMP BEATS IT"} <span style="font-weight:600;color:#e6edf5;">\u2248 ${exp.toFixed(1)} at ${Math.round(M)} min vs ${side} ${line}</span></span>`;
-      return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;${thin ? "opacity:.7;" : ""}">
-        <span style="font-size:12px;color:#e6edf5;font-weight:700;">without ${s.names.map(last).map(_mEsc).join(" + ")}</span>
-        <span title="${wo.n} games without, ${wi.n} with" style="font-size:10px;font-weight:800;color:${thin ? "#fbbf24" : "#a8b0bb"};border:1px solid ${thin ? "#fbbf2466" : "#2a303a"};border-radius:999px;padding:1px 7px;">${wo.n} g${thin ? " \u00b7 thin" : ""}</span>
-        ${_STAT_PARTS[st] ? chip(st + "/36", wo.per36[st] - wi.per36[st], 1, true, ttl(st)) : ""}
-        ${wo.usg != null && wi.usg != null ? chip("USG", wo.usg - wi.usg, 1, false, `${wi.usg.toFixed(1)}% with \u2192 ${wo.usg.toFixed(1)}% without`) : ""}
-        ${chip("MIN", dMin, 1, false, `${wi.min.toFixed(1)} with \u2192 ${wo.min.toFixed(1)} without`)}
-        <span style="flex:1;"></span>${verdict}</div>`; }).join("");
-    return `<div style="display:flex;align-items:flex-start;gap:10px;padding:8px 16px;background:#38bdf808;border-top:1px solid #38bdf833;"><span title="From this season's box scores. Usage is the box score estimate. A game counts as 'without' when he has no minutes in it, whatever the reason." style="background:#38bdf822;border:1px solid #38bdf888;color:#7dd3fc;border-radius:6px;padding:2px 8px;font-size:10px;font-weight:800;letter-spacing:.5px;margin-top:2px;">BUMP</span><div style="flex:1;display:flex;flex-direction:column;gap:6px;">${rows}${!b.together && b.sets.length > 1 ? `<span style="font-size:10px;color:#a8b0bb;">Too few games with all of them out together, so each is shown on his own${more > 0 ? ` (the ${MAXL} who play the most; ${more} more in the OUT BUMPS view)` : ""}.</span>` : ""}</div></div>`;
+    const b = boxBump(r.player, outs, r.stat); if (!b) return ""; const st = String(r.stat || "").toUpperCase(), line = Number(r.line), k = resolveNorm(r.player), last = nm => { const q = / \(Q\)$/.test(nm), w = String(nm).replace(/ \(Q\)$/, "").trim().split(/\s+/); return w[w.length - 1] + (q ? " (Q)" : ""); };
+    if (!_STAT_PARTS[st]) return "";
+    const sg = v => (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(1), col = v => Math.abs(v) < 0.05 ? "#a8b0bb" : v > 0 ? "#f87171" : "#4ade80";   // red = toward the over, green = toward the under
+    const under = r.ou === "under", sets = b.sets.map(s => { const M = window._boxMin[k] || (r.expMin > 0 ? Number(r.expMin) : s.without.min), exp = s.without.per36[st] * M / 36; return { s, M, exp, thin: s.without.n < 4, good: isNaN(line) ? null : (under ? exp < line : exp > line) }; });
+    const rank = (x, y) => (x.thin - y.thin) || (under ? y.exp - x.exp : x.exp - y.exp); sets.sort(rank);   // solid samples first, then the worst case for this bet
+    const lineOf = (x, main) => { const wo = x.s.without, wi = x.s.with, d = wo.per36[st] - wi.per36[st];
+      const num = (lab, v, title, big) => `<span title="${title}" style="white-space:nowrap;font:${big ? 800 : 600} ${big ? 13 : 12}px 'JetBrains Mono','Menlo',monospace;"><span style="color:${big ? "#fff" : "#8b93a0"};">${lab}</span> <span style="color:${col(v)};">${sg(v)}</span></span>`;
+      const verdict = x.good == null ? "" : `<span onclick="boxSetMin('${String(r.player).replace(/'/g, "\\'")}')" title="His ${st} per 36 in those games, at ${Math.round(x.M)} minutes. Click to change the minutes." style="cursor:pointer;white-space:nowrap;border-radius:6px;padding:2px 8px;font-size:12px;font-weight:800;border:1px solid ${x.good ? "#38bdf8" : "#fb923c"};color:${x.good ? "#7dd3fc" : "#fdba74"};background:${x.good ? "#38bdf814" : "#fb923c1f"};min-width:${main ? 0 : 0}px;">${x.good ? "\u2713 STILL GOOD" : "\u2717 BUMP BEATS IT"} <span style="font-weight:600;color:#e6edf5;">\u2248${x.exp.toFixed(1)} at ${Math.round(x.M)}m</span></span>`;
+      return `<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;${x.thin ? "opacity:.6;" : ""}">${verdict}<span style="font-size:12px;color:#d4dae3;font-weight:700;white-space:nowrap;">w/o ${x.s.names.map(last).map(_mEsc).join(" + ")} <span title="${wo.n} games without, ${wi.n} with" style="font-weight:600;color:${x.thin ? "#fbbf24" : "#8b93a0"};">${wo.n}g${x.thin ? " thin" : ""}</span></span>
+        ${num(st + "/36", d, `${wi.per36[st].toFixed(1)} per 36 with \u2192 ${wo.per36[st].toFixed(1)} without`, true)}${wo.usg != null && wi.usg != null ? num("USG", wo.usg - wi.usg, `${wi.usg.toFixed(1)}% with \u2192 ${wo.usg.toFixed(1)}% without`) : ""}${num("MIN", wo.min - wi.min, `${wi.min.toFixed(1)} with \u2192 ${wo.min.toFixed(1)} without`)}
+        ${main && sets.length > 1 ? `<span onclick="boxToggleOpen('${k.replace(/'/g, "\\'")}|${st}')" style="cursor:pointer;font-size:11px;font-weight:700;color:#7dd3fc;white-space:nowrap;">${open ? "\u25b4 less" : `+${sets.length - 1} more out \u25be`}</span>` : ""}</div>`; };
+    const open = window._boxExpanded.has(k + "|" + st);
+    return `<div style="display:flex;align-items:flex-start;gap:10px;padding:5px 16px;background:#38bdf808;border-top:1px solid #38bdf826;"><span title="From this season's box scores, for the players the RotoWire injury report has OUT. Usage is the box score estimate. A game counts as 'without' when he has no minutes in it, whatever the reason." style="color:#7dd3fc;font-size:10px;font-weight:800;letter-spacing:.6px;margin-top:4px;">BUMP</span><div style="flex:1;display:flex;flex-direction:column;gap:4px;">${lineOf(sets[0], true)}${open ? sets.slice(1).map(x => lineOf(x, false)).join("") : ""}</div></div>`;
   } catch (e) { console.warn("[box] bump", e); return ""; }
 }
 window.addEventListener("load", () => { setTimeout(() => { if (_box.on) boxSync(); }, 6000); setInterval(() => { if (_box.on && Date.now() - _box.last > 2 * 3600e3) boxSync(); }, 10 * 60e3); });
@@ -28073,7 +28081,7 @@ function boxGamesViewHtml() {
   slate.sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
   if (!slate.length) return ctl + `<div style="font-size:12px;color:#a8b0bb;padding:6px 2px;">No games on the slate yet.</div>`;
   const today = localYMD(new Date()), myBets = (typeof bets !== "undefined" && Array.isArray(bets) ? bets : []).filter(b => b && b.player && _STAT_PARTS[String(b.stat || "").toUpperCase()] && (!b.result || b.result === "pending") && betDayLocal(b) === today);
-  const COLS = ["PTS", "REB", "AST", "PRA", "3PM"], sg = v => (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(1), col = v => Math.abs(v) < 0.05 ? "#6b7380" : v > 0 ? "#f87171" : "#4ade80", last = nm => String(nm).trim().split(/\s+/).slice(-1)[0];
+  const COLS = ["PTS", "REB", "AST", "PRA", "3PM"], sg = v => (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(1), col = v => Math.abs(v) < 0.05 ? "#6b7380" : v > 0 ? "#f87171" : "#4ade80", last = nm => { const q = / \(Q\)$/.test(nm), w = String(nm).replace(/ \(Q\)$/, "").trim().split(/\s+/); return w[w.length - 1] + (q ? " (Q)" : ""); };
   const sf = typeof morningStatFilter !== "undefined" && COLS.includes(morningStatFilter) ? morningStatFilter : null, sort = window._boxSort || (sf ? { k: sf, dir: -1 } : null);
   const th = (t, al, k) => `<th ${k ? `onclick="boxSortBy('${k}')" title="Sort by this column"` : ""} style="text-align:${al || "right"};padding:5px 8px;font-size:10px;font-weight:800;letter-spacing:.6px;color:${k && sort && sort.k === k ? "#7dd3fc" : "#a8b0bb"};border-bottom:1px solid #1a1d22;white-space:nowrap;${k ? "cursor:pointer;" : ""}">${t}${k && sort && sort.k === k ? (sort.dir === -1 ? " \u25bc" : " \u25b2") : ""}</th>`;
   const val = (s, k) => k === "min" ? s.without.min - s.with.min : k === "usg" ? (s.without.usg != null && s.with.usg != null ? s.without.usg - s.with.usg : 0) : (s.without.per36[k] || 0) - (s.with.per36[k] || 0);
@@ -28089,11 +28097,11 @@ function boxGamesViewHtml() {
         ${COLS.map(c => cell(wo.per36[c] - wi.per36[c], `${wi.per36[c].toFixed(1)} per 36 with \u2192 ${wo.per36[c].toFixed(1)} without`, hot.has(c))).join("")}
         <td style="padding:3px 8px;text-align:right;">${betPills}</td></tr>`; };
   const teamBlock = (team, raw) => {
-    let outs = []; try { outs = _wmTeamContext(team, "").filter(x => /^(O|OUT)$/.test(x.label)).map(x => x.name); } catch (e) {}
-    const head = `<div style="display:flex;align-items:center;gap:8px;margin:10px 0 6px;">${(() => { try { return teamLogoImg(team, 22) || ""; } catch (e) { return ""; } })()}<span style="font-size:14px;font-weight:800;color:#fff;">${_mEsc(team)}</span>${outs.length ? `<span style="font-size:11px;font-weight:800;color:#fca5a5;border:1px solid #f8717166;background:#f871711a;border-radius:999px;padding:2px 10px;">OUT: ${outs.map(_mEsc).join(", ")}</span>` : `<span style="font-size:11px;color:#6b7380;">nobody listed out</span>`}</div>`;
+    const outsO = _boxOutsFor({ team, player: "" }), outs = outsO.map(x => x.name + (x.q ? " (Q)" : ""));
+    const head = `<div style="display:flex;align-items:center;gap:8px;margin:10px 0 6px;">${(() => { try { return teamLogoImg(team, 22) || ""; } catch (e) { return ""; } })()}<span style="font-size:14px;font-weight:800;color:#fff;">${_mEsc(team)}</span>${outs.length ? `<span style="font-size:11px;font-weight:800;color:#fca5a5;border:1px solid #f8717166;background:#f871711a;border-radius:999px;padding:2px 10px;">OUT / Q: ${outs.map(_mEsc).join(", ")}</span>` : `<span style="font-size:11px;color:#6b7380;">nobody listed out or questionable</span>`}</div>`;
     if (!outs.length) return raw ? [] : head;
-    const outK = new Set(outs.map(resolveNorm)), lines = [];
-    _boxTeamRoster(team).filter(p => !outK.has(resolveNorm(p)) && _mNameHit(p)).forEach(p => { const mine = myBets.filter(b => resolveNorm(b.player) === resolveNorm(p)); if (window._boxOnlyMine && !mine.length) return; const b = boxBump(p, outs, [...new Set(mine.map(x => String(x.stat).toUpperCase()).concat(COLS))]); if (!b) return; if (window._boxHideThin) { b.sets = b.sets.filter(s => s.without.n >= 4); if (!b.sets.length) return; }
+    const outK = new Set(outsO.filter(x => !x.q).map(x => resolveNorm(x.name))), lines = [];
+    _boxTeamRoster(team).filter(p => !outK.has(resolveNorm(p)) && _mNameHit(p)).forEach(p => { const mine = myBets.filter(b => resolveNorm(b.player) === resolveNorm(p)); if (window._boxOnlyMine && !mine.length) return; const b = boxBump(p, outsO, [...new Set(mine.map(x => String(x.stat).toUpperCase()).concat(COLS))]); if (!b) return; if (window._boxHideThin) { b.sets = b.sets.filter(s => s.without.n >= 4); if (!b.sets.length) return; }
       const top = Math.max(...b.sets.map(s => s.without.min)); b.sets.slice(0, 2).forEach((s, i) => { if (Math.max(s.without.min, s.with.min) >= 10 || mine.length) lines.push({ p, s, mine, together: b.together, top, i, sv: sort ? val(b.sets[0], sort.k) : 0 }); }); });
     if (raw) return lines.map(L => Object.assign(L, { team, flat: true }));
     if (!lines.length && (window._boxOnlyMine || window._boxHideThin || (typeof morningSearch !== "undefined" && morningSearch.trim()))) return head + `<div style="font-size:11px;color:#6b7380;padding:2px 2px 6px;">nothing here with the current sift</div>`;
