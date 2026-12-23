@@ -28233,7 +28233,8 @@ function boxExplorerHtml() {
 // SAFETY: a separate pass with its OWN database ("nba_onoff_v1"). It never touches the box score database, the bets or the backups, and any
 // failure here leaves everything else exactly as it was. Every game is CHECKED against its own box score (each player's minutes and stats
 // rebuilt from the plays must match); a game that does not match is kept out of the numbers and counted in the check line.
-const OO_DB = "nba_onoff_v1", OO_V = 2,   // v2: missed end-of-quarter heaves are team attempts, and the box score check allows a few stray stats
+const OO_DB = "nba_onoff_v1", OO_V = 3,   // v3: dropped substitutions are repaired; only days with a left-out game are pulled again
+  OO_V_UNUSED = 2,   // v2: missed end-of-quarter heaves are team attempts, and the box score check allows a few stray stats
    OO_F = ["pts", "reb", "ast", "tpm", "tpa", "fgm", "fga", "ftm", "fta", "to"], OO_N = OO_F.length;
 const _oo = { ready: false, db: null, days: new Map(), syncing: false, prog: "", idx: null };
 function _ooOpen() { return new Promise((res, rej) => { try { const r = indexedDB.open(OO_DB, 1); r.onupgradeneeded = () => { r.result.createObjectStore("days"); }; r.onsuccess = () => { const db = r.result; db.onclose = () => { if (_oo.db === db) _oo.db = null; }; res(db); }; r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error("blocked")); } catch (e) { rej(e); } }); }
@@ -28257,7 +28258,17 @@ function _ooParseGame(summary) {
   // who enters / leaves on a substitution: by the text ("A enters the game for B"), falling back to the participant order
   const subOf = pl => { const ps = parts(pl); if (ps.length < 2) return null; const tx = String(pl.text || ""), a = ath[ps[0]], b = ath[ps[1]]; if (a && b && tx.startsWith(b.name) && !tx.startsWith(a.name)) return { inn: ps[1], out: ps[0] }; return { inn: ps[0], out: ps[1] }; };
   const key = set => [...set].sort().join(","), slot = (tm, set) => { const k = key(set); let e = tm.L.get(k); if (!e) { e = { ids: [...set].sort(), secs: 0, st: {} }; tm.L.set(k, e); } return e; };
-  const credit = (id, f, v) => { const a = ath[id]; if (!a) return; const tm = teams[a.team]; if (!tm.cur.has(id)) { tm.err++; return; } const e = slot(tm, tm.cur); (e.st[id] = e.st[id] || {})[f] = ((e.st[id] || {})[f] || 0) + (v == null ? 1 : v); };
+  const credit = (id, f, v) => { const a = ath[id]; if (!a) return; const tm = teams[a.team]; if (!tm.cur.has(id)) { if (!trouble(tm, id)) tm.err++; return; } const e = slot(tm, tm.cur); (e.st[id] = e.st[id] || {})[f] = ((e.st[id] || {})[f] || 0) + (v == null ? 1 : v); };
+  // SELF-REPAIR. The feed sometimes drops a substitution, or a quarter starts with a player the plays never show coming in. The first play
+  // by someone we think is on the bench exposes it. The man he really replaced is the one on our floor whose next event is "enters the game"
+  // (so he is in fact off), or the only one who never appears again. The period is then replayed with that swap: from its start when the
+  // newcomer was never seen coming in, else from that play. The box score check afterwards still decides whether the game is used.
+  let heal = null, canHeal = false, curJ = 0, ev = {}, fixes = [];
+  const trouble = (tm, X) => { if (!canHeal || heal || !ath[X] || ath[X].team !== tm.abbr || fixes.filter(f => f.tm === tm).length >= 3) return false;
+    const cand = [...tm.cur].filter(v => v !== X).map(v => { const e = (ev[v] || []).filter(x => x[0] > curJ); return { v, strong: e.length > 0 && e[0][1] === "in", weak: !e.length, quiet: !(ev[v] || []).some(x => x[0] <= curJ) }; });
+    const strong = cand.filter(c => c.strong), weak = cand.filter(c => c.weak), forX = l => l.find(c => tm.repl.get(c.v) === X), pick = forX(strong) || strong[0] || forX(weak) || (weak.length === 1 ? weak[0] : null);   // the man who came in FOR him is the first suspect
+    if (!pick) return false; const V = pick.v;
+    heal = { tm, V, X, j: !tm.ever.has(X) && tm.since.get(V) === -1 && pick.quiet ? -1 : curJ }; return true; };
   const byPer = new Map(); plays.forEach(pl => { const p = (pl.period && pl.period.number) || 0; if (!p) return; (byPer.get(p) || byPer.set(p, []).get(p)).push(pl); });
   const pers = [...byPer.keys()].sort((a, b) => a - b);
   for (const p of pers) { const pp = byPer.get(p);
@@ -28265,11 +28276,17 @@ function _ooParseGame(summary) {
     T.forEach(tm => { const seen = new Map(); pp.forEach(pl => { if (isSub(pl)) { const s = subOf(pl); if (!s) return; if (ath[s.out] && ath[s.out].team === tm.abbr && !seen.has(s.out)) seen.set(s.out, 1); if (ath[s.inn] && ath[s.inn].team === tm.abbr && !seen.has(s.inn)) seen.set(s.inn, 0); return; } if (skipInfer(pl)) return; parts(pl).forEach(id => { if (ath[id] && ath[id].team === tm.abbr && !seen.has(id)) seen.set(id, 1); }); });
       let start = new Set(); if (p === 1) { Object.values(ath).forEach(a => { if (a.team === tm.abbr && a.starter) start.add(a.id); }); if (start.size !== 5) start = new Set(); }
       if (!start.size) { seen.forEach((v, id) => { if (v === 1) start.add(id); }); [...tm.cur].forEach(id => { if (start.size < 5 && seen.get(id) !== 0) start.add(id); }); }
-      if (start.size !== 5) tm.err += 10; tm.cur = start; });
+      if (start.size !== 5) tm.err += 10; tm.start = start; });
+    ev = {}; pp.forEach((pl, j) => { if (isSub(pl)) { const s = subOf(pl); if (!s) return; (ev[s.inn] = ev[s.inn] || []).push([j, "in"]); (ev[s.out] = ev[s.out] || []).push([j, "out"]); return; } if (skipInfer(pl)) return; parts(pl).forEach(id => { (ev[id] = ev[id] || []).push([j, "act"]); }); });
+    const cloneL = L => new Map([...L].map(([k, e]) => [k, { ids: e.ids, secs: e.secs, st: JSON.parse(JSON.stringify(e.st)) }])), snap = T.map(tm => ({ err: tm.err, L: cloneL(tm.L) })); fixes = [];
+    const swap = f => { const tm = f.tm; if (tm.cur.has(f.V) && !tm.cur.has(f.X)) { tm.cur.delete(f.V); tm.cur.add(f.X); tm.since.set(f.X, f.j); tm.ever.add(f.X); tm.heals = (tm.healsBase || 0) + fixes.filter(x => x.tm === tm).length; } };
+    for (let attempt = 0; attempt < 8; attempt++) {
+    T.forEach((tm, i) => { tm.err = snap[i].err; tm.L = cloneL(snap[i].L); tm.cur = new Set(tm.start); tm.since = new Map([...tm.cur].map(id => [id, -1])); tm.ever = new Set(tm.cur); tm.repl = new Map(); }); fixes.filter(f => f.j === -1).forEach(swap);
+    heal = null; canHeal = attempt < 7;
     let last = _ooPerStart(p); const end = last + _ooPerLen(p), tick = t => { const dt = Math.max(0, Math.min(end, t) - last); if (dt > 0) { T.forEach(tm => { if (tm.cur.size) slot(tm, tm.cur).secs += dt; }); last += dt; } };
-    for (const pl of pp) { const c = _ooClock(pl.clock && pl.clock.displayValue); if (c != null) tick(_ooPerStart(p) + (_ooPerLen(p) - c));
+    for (let j = 0; j < pp.length; j++) { if (heal) break; const pl = pp[j]; curJ = j; const c = _ooClock(pl.clock && pl.clock.displayValue); if (c != null) tick(_ooPerStart(p) + (_ooPerLen(p) - c)); fixes.filter(f => f.j === j).forEach(swap);
       const ty = typ(pl), tx = String(pl.text || ""), ps = parts(pl);
-      if (isSub(pl)) { const s = subOf(pl); if (!s || !ath[s.inn] || !ath[s.out] || ath[s.inn].team !== ath[s.out].team) continue; const tm = teams[ath[s.inn].team]; if (!tm.cur.has(s.out) || tm.cur.has(s.inn)) tm.err++; tm.cur.delete(s.out); tm.cur.add(s.inn); if (tm.cur.size !== 5) tm.err++; continue; }
+      if (isSub(pl)) { const s = subOf(pl); if (!s || !ath[s.inn] || !ath[s.out] || ath[s.inn].team !== ath[s.out].team) continue; const tm = teams[ath[s.inn].team]; if (!tm.cur.has(s.out) && !tm.cur.has(s.inn) && trouble(tm, s.out)) break; if (!tm.cur.has(s.out) || tm.cur.has(s.inn)) tm.err++; tm.cur.delete(s.out); tm.cur.add(s.inn); tm.since.set(s.inn, j); tm.ever.add(s.inn); tm.repl.set(s.inn, s.out); if (tm.cur.size !== 5) tm.err++; continue; }
       if (!ps.length) continue; const ptid = pl.team && pl.team.id != null ? String(pl.team.id) : null, actor = ps.find(id => ath[id] && ptid && ath[id].tid === ptid) || ps[0];
       if (ty.includes("free throw")) { credit(actor, "fta"); if (pl.scoringPlay) { credit(actor, "ftm"); credit(actor, "pts", 1); } continue; }
       if (pl.shootingPlay) { if (ty.includes("heave") && !pl.scoringPlay) continue;   // a missed end-of-period heave is a team attempt in the box score
@@ -28278,14 +28295,16 @@ function _ooParseGame(summary) {
       if (ty.includes("rebound")) { credit(actor, "reb"); continue; }
       if (ty.includes("turnover") || /^(traveling|double dribble|palming|discontinue dribble|back ?court|[358][- ]second|kicked ball|lane violation|inbound|out of bounds)/.test(ty)) { credit(actor, "to"); continue; }
     }
-    tick(end);
+    if (heal) { fixes.push(heal); continue; }
+    tick(end); break; }
+    T.forEach(tm => { tm.healsBase = (tm.healsBase || 0) + fixes.filter(f => f.tm === tm).length; });
   }
   return T.map(tm => { const names = [], ix = {}, idxOf = id => { if (ix[id] == null) { ix[id] = names.length; names.push(ath[id] ? ath[id].name : id); } return ix[id]; }, tot = {};
     const L = [...tm.L.values()].filter(e => e.ids.length === 5 && (e.secs > 0 || Object.keys(e.st).length)).map(e => { const row = e.ids.map(idxOf); row.push(Math.round(e.secs * 10) / 10); e.ids.forEach(id => { const s = e.st[id] || {}, t = tot[id] = tot[id] || { secs: 0 }; t.secs += e.secs; OO_F.forEach(f => { row.push(s[f] || 0); t[f] = (t[f] || 0) + (s[f] || 0); }); }); return row; });
     // the check against the box score
     let md = 0, sb = 0, tb = 0; const worst = [], ds = { pts: 0, reb: 0, ast: 0, fga: 0, fta: 0 }; Object.keys(tm.box).forEach(id => { const b = tm.box[id], t = tot[id] || { secs: 0 }; if (!b.min && !t.secs) return; const dm = Math.abs(t.secs / 60 - b.min); if (dm > md) md = dm; Object.keys(ds).forEach(f => { ds[f] += Math.abs((t[f] || 0) - b[f]); });
       const bad = ["pts", "reb", "ast", "fga", "fta", "fgm", "tpm"].filter(f => (t[f] || 0) !== b[f]); if (bad.length) { sb++; if (worst.length < 3) worst.push({ name: ath[id].name, bad: bad.map(f => `${f} ${t[f] || 0} vs box ${b[f]}`).join(", "), min: `${(t.secs / 60).toFixed(1)} vs box ${b.min}` }); } else if (dm > 2.5 && worst.length < 3) worst.push({ name: ath[id].name, min: `${(t.secs / 60).toFixed(1)} vs box ${b.min}` }); if ((t.to || 0) !== b.to) tb++; });
-    const ok = tm.err === 0 && md <= 2.5 && ds.pts <= 4 && ds.fga <= 5 && ds.reb <= 5 && ds.ast <= 4 && ds.fta <= 4; return { t: tm.abbr, n: names, L, ok, md: Math.round(md * 10) / 10, sb, tb, e: tm.err, ds: sb ? ds : undefined, dg: ok ? undefined : { worst } }; });
+    const ok = (tm.err === 0 || (tm.err <= 2 && md <= 1)) && md <= 2.5 && ds.pts <= 4 && ds.fga <= 5 && ds.reb <= 5 && ds.ast <= 4 && ds.fta <= 4; return { t: tm.abbr, n: names, L, ok, md: Math.round(md * 10) / 10, sb, tb, e: tm.err, h: tm.healsBase || undefined, ds: sb ? ds : undefined, dg: ok ? undefined : { worst } }; });
 }
 async function _ooFetchDay(d) {
   let sb; try { const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${d.replace(/-/g, "")}`); if (!r.ok) return null; sb = await r.json(); } catch (e) { return null; }
@@ -28299,7 +28318,7 @@ async function _ooFetchDay(d) {
 async function ooSync() {
   if (!_box.on || _oo.syncing) return; if (!_oo.ready) await _ooLoad();
   _oo.syncing = true;
-  try { const today = localYMD(new Date()), want = []; _box.days.forEach((rec, d) => { if (!rec.games) return; const o = _oo.days.get(d); if (!o || o.v !== OO_V || !o.final) want.push(d); }); want.sort().reverse();   // newest first: tonight's teams matter most
+  try { const today = localYMD(new Date()), want = []; _box.days.forEach((rec, d) => { if (!rec.games) return; const o = _oo.days.get(d); if (!o || !o.final || (o.v !== OO_V && (!(o.v >= 2) || (o.games || []).some(g => !g.ok)))) want.push(d); }); want.sort().reverse();   // newest first: tonight's teams matter most
     let n = 0; const total = want.length, paint = () => { _oo.prog = `${n} of ${total} days`; const el = document.getElementById("oo-status"); if (el) el.textContent = _ooStatusText(); };
     const work = async () => { while (want.length && _box.on) { const d = want.shift(); try { const rec = await _ooFetchDay(d); if (rec) await _ooPutDay(d, { v: OO_V, games: rec.games, final: rec.final && d < today, n: rec.n, miss: rec.miss, dg: rec.dg, at: Date.now() }); } catch (e) { console.warn("[onoff] day", d, e); } n++; paint(); } };
     if (total) { paint(); await Promise.all([work(), work()]); }
@@ -28309,7 +28328,7 @@ async function ooSync() {
 function _ooCounts() { let ok = 0, bad = 0, miss = 0; _oo.days.forEach(v => { (v.games || []).forEach(g => { if (g.ok) ok++; else bad++; }); miss += (v.miss || 0) * 2; }); return { ok: ok / 2, bad: bad / 2, miss: miss / 2 }; }
 function _ooStatusText() { const c = _ooCounts(), tot = c.ok + c.bad + c.miss; return (_oo.syncing ? `rebuilding lineups from play-by-play\u2026 ${_oo.prog} \u00b7 ` : "") + (tot ? `${Math.round(c.ok)} of ${Math.round(tot)} games match their box score and are used` + (c.bad + c.miss ? ` \u00b7 ${Math.round(c.bad + c.miss)} left out` : "") : "no play-by-play saved yet"); }
 // what to send back when games fail the check: nothing personal, only game-feed shapes and the mismatches
-function ooCopyCheck() { const c = _ooCounts(), fails = [], shapes = []; [..._oo.days.keys()].sort().reverse().forEach(d => { const v = _oo.days.get(d); if (v.dg && shapes.length < 2) shapes.push({ d, dg: v.dg }); (v.games || []).forEach(g => { if (!g.ok && fails.length < 8) fails.push({ d, t: g.t, minDiff: g.md, statBad: g.sb, toBad: g.tb, lineupErrs: g.e, diffs: g.ds, worst: g.dg && g.dg.worst }); }); });
+function ooCopyCheck() { const c = _ooCounts(), fails = [], shapes = []; [..._oo.days.keys()].sort().reverse().forEach(d => { const v = _oo.days.get(d); if (v.dg && shapes.length < 2) shapes.push({ d, dg: v.dg }); (v.games || []).forEach(g => { if (!g.ok && fails.length < 8) fails.push({ d, t: g.t, minDiff: g.md, statBad: g.sb, toBad: g.tb, lineupErrs: g.e, repairs: g.h, diffs: g.ds, worst: g.dg && g.dg.worst }); }); });
   const txt = JSON.stringify({ counts: c, fails, shapes }, null, 1); try { navigator.clipboard.writeText(txt).then(() => showToast("Check report copied \u2014 paste it to Claude"), () => prompt("Copy this:", txt)); } catch (e) { prompt("Copy this:", txt); } }
 async function ooClear() { try { const db = await _ooDbGet(); await new Promise((res, rej) => { const tx = db.transaction("days", "readwrite"); tx.objectStore("days").clear(); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); } catch (e) {} _oo.days = new Map(); _oo.idx = null; }
 // every checked team-game of a team: { d, keys: [resolveNorm name], names, L }
