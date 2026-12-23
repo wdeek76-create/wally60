@@ -21780,11 +21780,12 @@ function renderScoreboardTicker(events) {
   // ── Top scorers across today's live + completed games ──
   const topScorerCards = buildTickerTopScorerCards();
   // Compose: date · games · |separator| · bets · |separator| · top scorers
-  const sep = (label) => `<div class="tk-game" style="background:transparent;border-color:transparent;padding:6px 4px;opacity:0.6;">
-    <span style="font-size:9px;font-weight:700;letter-spacing:1.4px;color:#7dd3fc;text-transform:uppercase;">${label}</span>
+  const sep = (label, extra) => `<div class="tk-game" style="background:transparent;border-color:transparent;padding:6px 4px;${extra ? "" : "opacity:0.6;"}">
+    <span style="font-size:9px;font-weight:700;letter-spacing:1.4px;color:#7dd3fc;text-transform:uppercase;${extra ? "opacity:.7;" : ""}">${label}</span>${extra || ""}
   </div>`;
   const cards = [dateCard, ...gameCards];
-  if (betCards.length) cards.push(sep("Your Bets"), ...betCards);
+  // the AM / TIP switches ride on the label whenever a model has a bet today, so a switched-off model can always be switched back on
+  { const sw = _tickerTodayModelBets().length ? tickerBetFilterHtml() : ""; if (betCards.length || sw) cards.push(sep("Your Bets", sw), ...betCards); }
   if (topScorerCards.length) cards.push(sep("Top Scorers"), ...topScorerCards);
   if (cards.length <= 1) {
     // Only the date card → show a friendly "no games" instead of nothing
@@ -21817,8 +21818,9 @@ function renderScoreboardTicker(events) {
   // of decimals that may flicker)
   if (typeof bets !== "undefined" && Array.isArray(bets)) {
     const todayISO = localYMD(new Date());
+    { const tm = _tickerModels(); sigParts.push(`models:${tm.morning ? 1 : 0}${tm.tipoff ? 1 : 0}`); }
     bets.filter(b => {
-      return betDayLocal(b) === todayISO;
+      return betDayLocal(b) === todayISO && tickerBetShown(b);
     }).forEach(b => {
       const info = (typeof tickerGetStatFor === "function") ? tickerGetStatFor(b.player, b.stat) : null;
       sigParts.push(`bet:${b.player || ""}:${b.stat || ""}:${b.line || ""}:${info ? info.value : "—"}`);
@@ -22024,6 +22026,7 @@ function updateTickerBetScoresOnly() {
   const todayISO = localYMD(new Date());
   const todayBets = bets.filter(b => {
     if (!b || b.stat === "GAME_TOTAL") return false;
+    if (!tickerBetShown(b)) return false;
     return betDayLocal(b) === todayISO;
   });
   if (todayBets.length === 0) return;
@@ -22058,12 +22061,25 @@ function updateTickerBetScoresOnly() {
   });
 }
 
+// Which model's bets ride in the ticker: AM (Morning) and TIP (Tip Off) each have a switch on the ticker's "Your Bets" label. Bets with no model
+// tag (added by hand) always show. Remembered in this browser; both start on.
+const TICKER_MODELS_KEY = "nba_ticker_models_v1";
+function _tickerModels() { try { const d = JSON.parse(localStorage.getItem(TICKER_MODELS_KEY) || "null"); return { morning: !d || d.morning !== false, tipoff: !d || d.tipoff !== false }; } catch (e) { return { morning: true, tipoff: true }; } }
+function tickerBetShown(b) { if (!b || (b.source !== "morning" && b.source !== "tipoff")) return true; return _tickerModels()[b.source]; }
+function tickerToggleBetModel(tag) { const m = _tickerModels(); m[tag] = !m[tag]; try { localStorage.setItem(TICKER_MODELS_KEY, JSON.stringify(m)); } catch (e) {} try { renderScoreboardTicker(_tickerCachedEvents || []); } catch (e) {} }
+function _tickerTodayModelBets() { try { const t = localYMD(new Date()); return (bets || []).filter(b => b && b.stat !== "GAME_TOTAL" && (b.source === "morning" || b.source === "tipoff") && betDayLocal(b) === t); } catch (e) { return []; } }
+function tickerBetFilterHtml() {
+  const m = _tickerModels(), tb = _tickerTodayModelBets(), n = tag => tb.filter(b => b.source === tag).length;
+  const pill = (tag, txt, col) => `<span onclick="event.stopPropagation();tickerToggleBetModel('${tag}')" title="${m[tag] ? "Hide" : "Show"} ${tag === "morning" ? "Morning" : "Tip Off"} bets in the ticker" style="cursor:pointer;font:800 10px 'JetBrains Mono','Menlo',monospace;letter-spacing:.6px;border-radius:999px;padding:2px 8px;border:1px solid ${m[tag] ? col : "#3a414b"};background:${m[tag] ? col + "26" : "transparent"};color:${m[tag] ? col : "#6b7380"};${m[tag] ? "" : "text-decoration:line-through;"}">${txt} ${n(tag)}</span>`;
+  return `<span style="display:inline-flex;gap:5px;margin-left:8px;vertical-align:middle;">${pill("morning", "AM", "#93c5fd")}${pill("tipoff", "TIP", "#fbbf24")}</span>`;
+}
 function buildTickerBetCards() {
   if (typeof bets === "undefined" || !Array.isArray(bets) || bets.length === 0) return [];
   // Today's bets only (gameDate or saved date matching today's ISO)
   const todayISO = localYMD(new Date());
   const todayBets = bets.filter(b => {
     if (!b || b.stat === "GAME_TOTAL") return false;  // skip totals — ticker is player-focused
+    if (!tickerBetShown(b)) return false;             // that model is switched off in the ticker
     return betDayLocal(b) === todayISO;
   });
   if (todayBets.length === 0) return [];
