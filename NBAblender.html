@@ -27941,7 +27941,7 @@ function morningToggleLayout() { try { localStorage.setItem("nba_morning_layout"
 // STORAGE: its OWN IndexedDB database ("nba_boxscores_v1"), one record per game day. It shares nothing with the big store that holds the
 // bets, the model logs and the backups, and nothing here reads or writes those. OFF until switched on (one small on/off setting); the
 // CLEAR button empties this database and only this database.
-const BOX_DB = "nba_boxscores_v1", BOX_ON_KEY = "nba_box_on_v1", BOX_F = ["p", "t", "min", "pts", "reb", "ast", "stl", "blk", "to", "tpm", "fga", "fta"];
+const BOX_DB = "nba_boxscores_v1", BOX_ON_KEY = "nba_box_on_v1", BOX_F = ["p", "t", "min", "pts", "reb", "ast", "stl", "blk", "to", "tpm", "fga", "fta", "fgm", "ftm", "tpa"], BOX_V = 2;   // v2 added makes and 3PA
 const _box = { on: false, ready: false, db: null, days: new Map(), syncing: false, prog: "", err: "", last: 0, idx: null };
 try { _box.on = localStorage.getItem(BOX_ON_KEY) === "1"; } catch (e) {}
 function _boxOpen() { return new Promise((res, rej) => { try { const r = indexedDB.open(BOX_DB, 1); r.onupgradeneeded = () => { r.result.createObjectStore("days"); }; r.onsuccess = () => { const db = r.result; db.onclose = () => { if (_box.db === db) _box.db = null; }; res(db); }; r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error("blocked")); } catch (e) { rej(e); } }); }
@@ -27965,9 +27965,9 @@ async function boxSync() {
   _box.syncing = true; _box.err = "";
   try {
     const today = localYMD(new Date()), want = [];
-    for (let t = new Date(SEASON_START_DATE + "T12:00:00"); localYMD(t) <= today; t.setDate(t.getDate() + 1)) { const d = localYMD(t), rec = _box.days.get(d); if (!rec || !rec.final) want.push(d); }
+    for (let t = new Date(SEASON_START_DATE + "T12:00:00"); localYMD(t) <= today; t.setDate(t.getDate() + 1)) { const d = localYMD(t), rec = _box.days.get(d); if (!rec || !rec.final || rec.v !== BOX_V) want.push(d); }
     let n = 0, bad = 0; const paint = () => { _box.prog = `${n} of ${want.length} days`; const el = document.getElementById("box-status"); if (el) el.textContent = _boxStatusText(); };
-    const work = async () => { while (want.length && _box.on) { const d = want.shift(); const rec = await _boxFetchDay(d); if (rec) { try { await _boxPutDay(d, { rows: rec.rows, final: rec.final && d < today, games: rec.games, at: Date.now() }); } catch (e) { bad++; console.warn("[box] save", d, e); } } else bad++; n++; paint(); } };
+    const work = async () => { while (want.length && _box.on) { const d = want.shift(); const rec = await _boxFetchDay(d); if (rec) { try { await _boxPutDay(d, { rows: rec.rows, final: rec.final && d < today, games: rec.games, at: Date.now(), v: BOX_V }); } catch (e) { bad++; console.warn("[box] save", d, e); } } else bad++; n++; paint(); } };
     const total = want.length; want.length && paint(); await Promise.all([work(), work(), work()]);
     _box.last = Date.now(); if (bad) _box.err = `${bad} day${bad === 1 ? "" : "s"} did not come back from ESPN; they are tried again on the next sync`;
     if (total) console.info(`[box] synced ${total - bad} of ${total} days`);
@@ -27994,7 +27994,7 @@ function boxControlHtml() {
 // index: every row a player has, and each team-game's totals (for usage)
 function _boxIndex() {
   if (_box.idx) return _box.idx; const byP = new Map(), tg = new Map();
-  _box.days.forEach((rec, d) => (rec.rows || []).forEach(a => { const r = { d }; BOX_F.forEach((f, i) => { r[f] = a[i]; }); if (!(r.min > 0)) return; r.poss = r.fga + 0.44 * r.fta + r.to;
+  _box.days.forEach((rec, d) => (rec.rows || []).forEach(a => { const r = { d }; BOX_F.forEach((f, i) => { r[f] = a[i] == null ? 0 : a[i]; }); if (!(r.min > 0)) return; r.poss = r.fga + 0.44 * r.fta + r.to;
     const k = resolveNorm(r.p); (byP.get(k) || byP.set(k, []).get(k)).push(r); const tk = r.t + "|" + d, t = tg.get(tk) || tg.set(tk, { min: 0, poss: 0 }).get(tk); t.min += r.min; t.poss += r.poss; }));
   byP.forEach(l => l.sort((a, b) => a.d < b.d ? -1 : 1)); return (_box.idx = { byP, tg });
 }
@@ -28075,11 +28075,14 @@ function boxFlag(f) { window[f] = !window[f]; renderMorning(); }
 function boxGamesViewHtml() {
   const ctl = boxControlHtml(); if (!_box.on) return ctl + `<div style="font-size:12px;color:#a8b0bb;padding:6px 2px;">Switch OUT BUMPS on to see, game by game, what each player has done in the games his out teammates missed.</div>`;
   if (!_box.days.size) return ctl + `<div style="font-size:12px;color:#a8b0bb;padding:6px 2px;">${_box.syncing ? "Pulling this season's box scores\u2026 the games fill in when it finishes." : "No box scores saved yet. Press SYNC NOW."}</div>`;
+  const xm = window._boxX.mode, mbtn = (lab, m) => `<button onclick="boxXSet('mode','${m}')" style="background:${xm === m ? "#38bdf8" : "transparent"};border:1px solid ${xm === m ? "#38bdf8" : "#3a414b"};color:${xm === m ? "#050507" : "#d4dae3"};border-radius:8px;padding:6px 14px;font-size:12px;font-weight:800;letter-spacing:.4px;cursor:pointer;">${lab}</button>`;
+  const modeBar = `<div style="display:flex;gap:6px;margin-bottom:10px;">${mbtn("TONIGHT'S OUTS", "tonight")}${mbtn("ON / OFF EXPLORER", "explore")}</div>`;
+  if (xm === "explore") return ctl + modeBar + boxExplorerHtml();
   let slate = []; try { slate = (_lineupGamesLoad() || []).map(g => ({ key: `${g.away} @ ${g.home}`, at: g.at || 0 })); } catch (e) {}
   const seen = new Set(slate.map(g => g.key)); MORNING_SRC_KEYS.forEach(k => (morningPs[k] || []).forEach(p => { const gt = _mGameTeams(p.game); if (gt.length === 2 && !seen.has(gt.join(" @ "))) { seen.add(gt.join(" @ ")); slate.push({ key: gt.join(" @ "), at: 0 }); } }));
   try { if (MORNING_PROFILE === "tipoff" && morningGamesSel.size) slate = slate.filter(g => morningGamesSel.has(g.key)); } catch (e) {}
   slate.sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
-  if (!slate.length) return ctl + `<div style="font-size:12px;color:#a8b0bb;padding:6px 2px;">No games on the slate yet.</div>`;
+  if (!slate.length) return ctl + modeBar + `<div style="font-size:12px;color:#a8b0bb;padding:6px 2px;">No games on the slate yet.</div>`;
   const today = localYMD(new Date()), myBets = (typeof bets !== "undefined" && Array.isArray(bets) ? bets : []).filter(b => b && b.player && _STAT_PARTS[String(b.stat || "").toUpperCase()] && (!b.result || b.result === "pending") && betDayLocal(b) === today);
   const COLS = ["PTS", "REB", "AST", "PRA", "3PM"], sg = v => (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(1), col = v => Math.abs(v) < 0.05 ? "#6b7380" : v > 0 ? "#f87171" : "#4ade80", last = nm => { const q = / \(Q\)$/.test(nm), w = String(nm).replace(/ \(Q\)$/, "").trim().split(/\s+/); return w[w.length - 1] + (q ? " (Q)" : ""); };
   const sf = typeof morningStatFilter !== "undefined" && COLS.includes(morningStatFilter) ? morningStatFilter : null, sort = window._boxSort || (sf ? { k: sf, dir: -1 } : null);
@@ -28110,7 +28113,7 @@ function boxGamesViewHtml() {
     const rows = lines.map(rowOf).join("");
     return head + `<div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;"><thead><tr>${th("PLAYER", "left")}${th("WITHOUT", "left")}${th("MIN", "", "min")}${th("USG", "", "usg")}${COLS.map(c => th(c + "/36", "", c)).join("")}${th("YOUR BET TODAY")}</tr></thead><tbody>${rows}</tbody></table></div>`;
   };
-  return ctl + `<div style="font-size:11px;color:#a8b0bb;margin-bottom:8px;">Change in each number in the games the out players missed, against the games they played. Red pushes toward the over, green toward the under. Your open bets are on top with their stat boxed.</div>
+  return ctl + modeBar + `<div style="font-size:11px;color:#a8b0bb;margin-bottom:8px;">Change in each number in the games the out players missed, against the games they played. Red pushes toward the over, green toward the under. Your open bets are on top with their stat boxed.</div>
     <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px;"><span style="font-size:10px;font-weight:800;letter-spacing:.8px;color:#a8b0bb;">SIFT</span>${tog("ONLY MY BETS", "_boxOnlyMine")}${tog("HIDE THIN", "_boxHideThin")}<span style="font-size:11px;color:#a8b0bb;">${sort ? `every game ranked by ${sort.k.toUpperCase()} bump, ${sort.dir === -1 ? "biggest first" : "smallest first"}` : "click a column (or a stat button) to rank every game by it"} \u00b7 the stat buttons and the search box above work here too</span></div>` +
     (sort ? (() => { const all = []; slate.forEach(g => _mGameTeams(g.key).forEach(t => all.push(...teamBlock(t, true))));
       // one ranked list across every game: solid samples first (4+ games), thin ones after, each by the size of the bump in the chosen column
@@ -28118,6 +28121,46 @@ function boxGamesViewHtml() {
       return all.length ? `<div style="border:1px solid #38bdf844;border-radius:12px;padding:10px 14px 12px;margin-bottom:10px;background:#0a0c10;"><div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;"><span style="font-size:12px;font-weight:800;letter-spacing:.8px;color:#7dd3fc;">${sort.dir === -1 ? "BIGGEST" : "SMALLEST"} ${sort.k.toUpperCase()} BUMPS \u00b7 ALL GAMES</span><button onclick="window._boxSort = null; morningSetStat('ALL');" style="background:transparent;border:1px solid #3a414b;color:#d4dae3;border-radius:999px;padding:2px 10px;font-size:11px;font-weight:700;cursor:pointer;">back to game by game</button></div>
         <div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;"><thead><tr>${th("PLAYER", "left")}${th("WITHOUT", "left")}${th("MIN", "", "min")}${th("USG", "", "usg")}${COLS.map(c => th(c + "/36", "", c)).join("")}${th("YOUR BET TODAY")}</tr></thead><tbody>${all.map(rowOf).join("")}</tbody></table></div></div>` : `<div style="font-size:12px;color:#a8b0bb;padding:6px 2px;">Nothing to rank with the current sift.</div>`; })() : "") +
     (sort ? [] : slate).map(g => { const gt = _mGameTeams(g.key); return `<div style="border:1px solid #232830;border-radius:12px;padding:10px 14px 12px;margin-bottom:10px;background:#0a0c10;"><div style="font-size:12px;font-weight:800;letter-spacing:.8px;color:#7dd3fc;">${_mEsc(g.key)}${g.at ? ` <span style="color:#a8b0bb;font-weight:600;">\u00b7 ${_mEsc(_gameClock(g.at))}</span>` : ""}</div>${gt.map(t => teamBlock(t)).join("")}</div>`; }).join("");
+}
+// ── ON / OFF EXPLORER ───────────────────────────────────────────────────────────────────────────────────────────────────
+// Pick a team, click one or more players OFF, and every teammate's numbers per 36 in the games those players MISSED are set against his season
+// (all his games for the team). Whole games from the box scores, not minutes on the bench inside a game.
+window._boxX = { team: "", off: new Set(), sort: { k: "min", dir: -1 }, minMin: 0, mode: "tonight" };
+function boxXSet(k, v) { const x = window._boxX; if (k === "team") { x.team = v; x.off = new Set(); } else if (k === "off") { if (x.off.has(v)) x.off.delete(v); else x.off.add(v); } else if (k === "sort") { x.sort = x.sort.k === v ? { k: v, dir: -x.sort.dir } : { k: v, dir: -1 }; } else if (k === "minMin") { x.minMin = Math.max(0, parseFloat(v) || 0); } else x[k] = v; renderMorning(); }
+const _BOXX_COLS = [["usg", "USG%"], ["pts", "PTS"], ["reb", "REB"], ["ast", "AST"], ["tpm", "3PM"], ["tpa", "3PA"], ["tp%", "3P%"], ["fgm", "FGM"], ["fga", "FGA"], ["fg%", "FG%"], ["ftm", "FTM"], ["fta", "FTA"], ["pra", "PRA"], ["pr", "PR"], ["pa", "PA"], ["ra", "RA"]];
+function _boxXAgg(games, tg) {
+  const n = games.length; if (!n) return null; const t = { min: 0, pts: 0, reb: 0, ast: 0, tpm: 0, tpa: 0, fgm: 0, fga: 0, ftm: 0, fta: 0, poss: 0 }; let den = 0;
+  games.forEach(r => { Object.keys(t).forEach(f => { t[f] += r[f] || 0; }); const g = tg.get(r.t + "|" + r.d); if (g && g.min > 0) den += r.min * g.poss / (g.min / 5); });
+  if (!(t.min > 0)) return null; const p = f => t[f] / t.min * 36, o = { n, minTot: t.min, usg: den > 0 ? 100 * t.poss / den : null };
+  ["pts", "reb", "ast", "tpm", "tpa", "fgm", "fga", "ftm", "fta"].forEach(f => { o[f] = p(f); }); o.pra = o.pts + o.reb + o.ast; o.pr = o.pts + o.reb; o.pa = o.pts + o.ast; o.ra = o.reb + o.ast;
+  o["tp%"] = t.tpa > 0 ? 100 * t.tpm / t.tpa : null; o["fg%"] = t.fga > 0 ? 100 * t.fgm / t.fga : null; return o;
+}
+function boxExplorerHtml() {
+  const x = window._boxX, { byP, tg } = _boxIndex(), teams = [...new Set([...tg.keys()].map(k => k.split("|")[0]))].sort(); if (!teams.length) return "";
+  if (!x.team || !teams.includes(x.team)) { let first = ""; try { const g = (_lineupGamesLoad() || [])[0]; if (g) first = (INTERNAL_TO_ESPN_ABBR[String(g.away).toUpperCase()] || g.away); } catch (e) {} x.team = teams.includes(first) ? first : teams[0]; x.off = new Set(); }
+  const T = x.team, tDates = [...tg.keys()].filter(k => k.startsWith(T + "|")).map(k => k.slice(T.length + 1)).sort(), since = tDates[Math.max(0, tDates.length - 12)];
+  const roster = []; byP.forEach((l, k) => { const mine = l.filter(r => r.t === T); if (!mine.length || l[l.length - 1].t !== T || mine[mine.length - 1].d < since) return; roster.push({ k, name: mine[mine.length - 1].p, games: mine, dates: new Set(mine.map(r => r.d)), mpg: mine.reduce((a, r) => a + r.min, 0) / mine.length, missed: tDates.filter(d => d >= mine[0].d && !new Set(mine.map(r => r.d)).has(d)).length }); });
+  roster.sort((a, b) => b.mpg - a.mpg); const off = roster.filter(p => x.off.has(p.k)), from = off.reduce((a, o) => o.games[0].d > a ? o.games[0].d : a, "");
+  const offDates = new Set(tDates.filter(d => d >= from && off.length && off.every(o => !o.dates.has(d))));
+  const sg = (v, d) => v == null || isNaN(v) ? "\u2014" : (Math.abs(v) < 0.05 ? "0.0" : (v > 0 ? "+" : "\u2212") + Math.abs(v).toFixed(d == null ? 1 : d)), col = v => v == null || Math.abs(v) < 0.05 ? "#8b93a0" : v > 0 ? "#f87171" : "#4ade80", alpha = v => v == null ? "" : Math.abs(v) >= 3 ? "" : Math.abs(v) >= 1 ? "d9" : "a6";
+  const rows = off.length ? roster.filter(p => !x.off.has(p.k)).map(p => { const wo = _boxXAgg(p.games.filter(r => offDates.has(r.d)), tg), se = _boxXAgg(p.games, tg); if (!wo || !se || wo.minTot < x.minMin) return null; const d = {}; _BOXX_COLS.forEach(([c]) => { d[c] = wo[c] != null && se[c] != null ? wo[c] - se[c] : null; }); return { p, wo, se, d }; }).filter(Boolean) : [];
+  const sk = x.sort.k; rows.sort((a, b) => ((sk === "min" ? a.wo.minTot - b.wo.minTot : (a.d[sk] == null ? -1e9 : a.d[sk]) - (b.d[sk] == null ? -1e9 : b.d[sk])) * x.sort.dir) || a.p.name.localeCompare(b.p.name));
+  const th = (lab, k, al) => `<th onclick="boxXSet('sort','${k}')" style="cursor:pointer;text-align:${al || "right"};padding:7px 9px;font-size:10px;font-weight:800;letter-spacing:.6px;color:${sk === k ? "#7dd3fc" : "#a8b0bb"};background:#12151b;border-bottom:1px solid #232830;white-space:nowrap;position:sticky;top:0;">${lab}${sk === k ? (x.sort.dir === -1 ? " \u25bc" : " \u25b2") : ""}</th>`;
+  const offLabel = off.map(o => o.name.split(/\s+/).slice(-1)[0]).join(" + ");
+  return `<div style="border:1px solid #232830;border-radius:12px;padding:12px 14px;background:#0a0c10;">
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;"><span style="font-size:10px;font-weight:800;letter-spacing:.8px;color:#a8b0bb;">TEAM</span>
+      <select onchange="boxXSet('team', this.value)" style="background:#050507;border:1px solid #3a414b;color:#fff;border-radius:8px;padding:5px 10px;font-size:13px;font-weight:800;">${teams.map(t => `<option value="${t}" ${t === T ? "selected" : ""}>${t}</option>`).join("")}</select>
+      <span style="font-size:10px;font-weight:800;letter-spacing:.8px;color:#a8b0bb;margin-left:10px;">MIN. MINUTES</span><input value="${x.minMin || ""}" placeholder="0" onchange="boxXSet('minMin', this.value)" style="width:60px;background:#050507;border:1px solid #3a414b;color:#fff;border-radius:8px;padding:5px 8px;font-size:12px;"/>
+      <span style="font-size:11px;color:#a8b0bb;">click players to take them OFF \u00b7 click a column to sort</span></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">${roster.map(p => { const on = x.off.has(p.k); return `<button onclick="boxXSet('off','${p.k.replace(/'/g, "\\'")}')" title="${p.mpg.toFixed(1)} min a game \u00b7 missed ${p.missed} of the team's games since his first" style="background:${on ? "#f8717126" : "transparent"};border:1px solid ${on ? "#f87171" : "#2a303a"};color:${on ? "#fca5a5" : p.missed ? "#e6edf5" : "#6b7380"};border-radius:999px;padding:4px 11px;font-size:12px;font-weight:${on ? 800 : 600};cursor:pointer;">${on ? "OFF \u00b7 " : ""}${_mEsc(p.name)} <span style="font-size:10px;color:${on ? "#fca5a5" : "#8b93a0"};">${p.missed}</span></button>`; }).join("")}</div>
+    ${!off.length ? `<div style="font-size:12px;color:#a8b0bb;">Pick who is OFF. The number on each name is how many of the team's games he has missed, so a 0 has nothing to show.</div>`
+      : !offDates.size ? `<div style="font-size:12px;color:#fbbf24;">${_mEsc(T)} has not played a game without ${_mEsc(offLabel)}${off.length > 1 ? " all out together" : ""} this season, so there is nothing to compare. This table only knows whole games missed, not minutes on the bench.</div>`
+      : `<div style="font-size:13px;font-weight:800;color:#fff;margin-bottom:2px;">${_mEsc(offLabel)} OFF vs season <span style="font-size:11px;font-weight:700;color:${offDates.size < 4 ? "#fbbf24" : "#a8b0bb"};">\u00b7 ${offDates.size} game${offDates.size === 1 ? "" : "s"}${offDates.size < 4 ? " \u00b7 thin sample" : ""}</span></div>
+      <div style="font-size:11px;color:#a8b0bb;margin-bottom:8px;">Per 36 in the games ${_mEsc(offLabel)} missed, minus the player's season per 36. Red = up (toward overs), green = down (toward unders). Hover a number for both values.</div>
+      <div style="overflow:auto;max-height:560px;"><table style="border-collapse:collapse;width:100%;"><thead><tr>${th("PLAYER", "name", "left")}${th("MIN W/O", "min")}${_BOXX_COLS.map(([k, lab]) => th(lab, k)).join("")}</tr></thead><tbody>
+      ${rows.map(({ p, wo, se, d }) => `<tr style="border-top:1px solid #15181d;"><td style="padding:7px 9px;font-size:13px;font-weight:700;color:#7dd3fc;white-space:nowrap;">${_mEsc(p.name)}</td><td title="${wo.n} games" style="text-align:right;padding:7px 9px;font:600 12px 'JetBrains Mono','Menlo',monospace;color:#e6edf5;">${Math.round(wo.minTot)}</td>${_BOXX_COLS.map(([k]) => `<td title="${se[k] == null ? "" : se[k].toFixed(1)} season \u2192 ${wo[k] == null ? "" : wo[k].toFixed(1)} without" style="text-align:right;padding:7px 9px;font:700 12px 'JetBrains Mono','Menlo',monospace;color:${col(d[k])}${alpha(d[k])};">${sg(d[k])}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="18" style="padding:10px;font-size:12px;color:#a8b0bb;">Nobody clears the minutes filter.</td></tr>`}
+      </tbody></table></div>`}
+  </div>`;
 }
 function _mPickCardsHtml(list, cleared) {
   const esc = _mEsc, fo = _mFmtOdds;
