@@ -25629,13 +25629,21 @@ setInterval(() => { try {
   const a = document.activeElement; if (a && /^(TEXTAREA|INPUT|SELECT)$/.test(a.tagName) && a.value) return;
   renderMorning();
 } catch (e) {} }, 60000);
+// Games on the boards that are NOT on today's slate (the CSVs also carry tomorrow's games): their day's slate is looked up once for the tip
+// times, so they sit under "THU 12/25 · 12PMs" after today's games.
+window._mLaterSlates = {};
+function _mLaterSlate(day) { const L = window._mLaterSlates; if (L[day]) return Array.isArray(L[day]) ? L[day] : null; L[day] = "loading";
+  fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${day.replace(/-/g, "")}`).then(r => r.ok ? r.json() : null).then(j => { L[day] = ((j && j.events) || []).map(ev => { const c = ev.competitions && ev.competitions[0], h = c && c.competitors.find(x => x.homeAway === "home"), a = c && c.competitors.find(x => x.homeAway === "away"); return a && h ? { away: normTeamAbbr(a.team.abbreviation) || a.team.abbreviation, home: normTeamAbbr(h.team.abbreviation) || h.team.abbreviation, at: Date.parse(ev.date) || 0 } : null; }).filter(Boolean); try { if (L[day].length && _mIsMorningTab()) renderMorning(); } catch (e) {} }).catch(() => { L[day] = []; });
+  return null; }
 function _mGamesSelHtml() {
   if (MORNING_PROFILE !== "tipoff") return "";
   try { if (!_lineupGamesLoad()) _lineupEnsureGames().then(g => { if (g && g.length && _mIsMorningTab()) renderMorning(); }); } catch (e) {}
   const slate = (_lineupGamesLoad() || []).map(g => ({ key: `${g.away} @ ${g.home}`, at: g.at || 0 }));
   const seen = new Set(slate.map(g => g.key));
-  MORNING_SRC_KEYS.forEach(k => (morningPs[k] || []).forEach(p => { const gt = _mGameTeams(p.game); if (gt.length === 2) { const key = gt.join(" @ "); if (!seen.has(key)) { seen.add(key); slate.push({ key, at: 0 }); } } }));
-  slate.sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
+  MORNING_SRC_KEYS.forEach(k => (morningPs[k] || []).forEach(p => { const gt = _mGameTeams(p.game); if (gt.length === 2) { const key = gt.join(" @ "); if (!seen.has(key)) { seen.add(key); slate.push({ key, at: 0, off: true, day: "" }); } const g = slate.find(x => x.key === key); if (g && g.off && /^\d{4}-\d{2}-\d{2}$/.test(p.gameDateIso || "") && (!g.day || p.gameDateIso < g.day)) g.day = p.gameDateIso; } }));
+  { const today = localYMD(new Date()), tmr = localYMD(new Date(Date.now() + 86400000));
+    slate.forEach(g => { if (!g.off) return; const days = g.day && g.day > today ? [g.day] : g.day ? [] : [tmr]; for (const d of days) { const sl = _mLaterSlate(d), gt = _mGameTeams(g.key), hit = sl && sl.find(x => x.away === gt[0] && x.home === gt[1]); if (hit) { g.at = hit.at; g.day = d; } } }); }
+  slate.sort((a, b) => (!!a.off - !!b.off) || (a.at || 9e15) - (b.at || 9e15) || a.key.localeCompare(b.key));
   const onBoards = new Set(); MORNING_SRC_KEYS.forEach(k => (morningPs[k] || []).forEach(p => _mGameTeams(p.game).forEach(t => onBoards.add(t))));
   // one game: both logos + "TOR @ WAS". On = amber outline, tint and a check; off = quiet dark tile.
   const chip = (key, on, extra) => { const gt = _mGameTeams(key), lg = t => { try { return teamLogoImg(t, 24) || ""; } catch (e) { return ""; } };
@@ -25648,8 +25656,9 @@ function _mGamesSelHtml() {
   const live = slate.filter(g => showGone || !gone.includes(g));
   const dim = (html, g) => started(g) ? html.replace('style="', 'style="opacity:.4;') : html;
   // games grouped by tip time: "7PMs (4)", "7:30PMs (2)" ... one row each, the group chip selects the whole row
-  const slotLabel = at => { if (!at) return "NO TIME"; const d = new Date(at); let h = d.getHours(); const m = d.getMinutes(), ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12; return `${h}${m ? ":" + String(m).padStart(2, "0") : ""}${ap}s`; };
-  const groups = []; live.forEach(g => { const label = slotLabel(g.at); let gr = groups.find(x => x.label === label); if (!gr) { gr = { label, games: [] }; groups.push(gr); } gr.games.push(g); });
+  const dayTag = day => { if (!day) return ""; const [y, mo, dd] = day.split("-").map(Number), dt = new Date(y, mo - 1, dd), tmr = localYMD(new Date(Date.now() + 86400000)); return (day === tmr ? "TOMORROW " : "") + ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][dt.getDay()] + " " + mo + "/" + dd; };
+  const slotLabel = (at, g) => { if (g && g.off) { const dtag = dayTag(g.day); if (!at) return dtag ? dtag + " \u00b7 time not posted" : "NOT ON TODAY'S SLATE"; return dtag + " \u00b7 " + slotLabel(at); } if (!at) return "NO TIME"; const d = new Date(at); let h = d.getHours(); const m = d.getMinutes(), ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12; return `${h}${m ? ":" + String(m).padStart(2, "0") : ""}${ap}s`; };
+  const groups = []; live.forEach(g => { const label = slotLabel(g.at, g); let gr = groups.find(x => x.label === label); if (!gr) { gr = { label, games: [] }; groups.push(gr); } gr.games.push(g); });
   window._mChipGroups = groups.map(gr => gr.games.map(g => g.key));
   const nSel = morningGamesSel.size, pill = (txt, on, click, title, dashed) => `<button onclick="${click}" title="${title || ""}" style="background:${on ? "#fbbf24" : "transparent"};border:1px ${dashed ? "dashed" : "solid"} ${on ? "#fbbf24" : "#3a414b"};color:${on ? "#050507" : "#d4dae3"};border-radius:999px;padding:6px 14px;font-size:12px;font-weight:800;letter-spacing:.6px;cursor:pointer;white-space:nowrap;">${txt}</button>`;
   return `<div style="margin-bottom:12px;padding:14px 16px 16px;border:1px solid #fbbf2440;border-radius:14px;background:linear-gradient(180deg,#fbbf240d,#fbbf2403);">
