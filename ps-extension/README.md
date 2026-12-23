@@ -66,6 +66,10 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 - **Sims folder**: sim exports are saved in `Sims` inside the labeled-files folder (Downloads/PropShop/Sims/RGSIM-NBA 2.31pm.csv).
 - **No export on a sim error**: if the page shows an error (alert / toast) after Run simulation, auto export does nothing, so the previous run's results are not saved as a new sim.
 
+## 3.3
+
+- The NBA blender's own RotoWire export ("RW-NBA 2.17pm.csv") is now saved into the same folder as the files this extension writes (PropShop by default), instead of straight into Downloads. Only the folder changes; the file is not read or converted.
+
 ## 3.2
 - **After updating the extension, refresh the theprop.shop tab.** A tab that was open during the update keeps the old copy, which can no longer name files or auto export. That tab now shows a red note saying so instead of silently doing nothing.
 - **Enter runs the simulation**: same as pressing "Run simulation". Not inside a dialog, a dropdown or a multi-line box, and not while a button has the focus.

@@ -117,6 +117,16 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
     return;
   }
   const base = String(item.filename || "").split(/[\\/]/).pop();
+  // A projections file that already carries our naming but was saved by a page (the NBA blender's own "RW-NBA 2.17pm.csv" export) goes into
+  // the same folder as the files this extension writes. Only the folder changes: the file itself is not read or converted.
+  if (ourOwn(base) && !/SIM-(NBA|NFL) /i.test(base)) {
+    chrome.storage.local.get({ folder: "PropShop", enabled: true }, s => {
+      const folder = String(s.folder || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 60);
+      if (!s.enabled || !folder) { suggest(); return; }
+      suggest({ filename: folder + "/" + base, conflictAction: "uniquify" });
+    });
+    return true;
+  }
   if (!/^simulation[_ -]?results.*\.csv$/i.test(base)) return;                       // only the sim export; everything else keeps Chrome's name
   chrome.storage.local.get({ lastUpload: null, lastExport: null, folder: "PropShop", enabled: true }, s => {
     if (!s.enabled) { suggest(); return; }
