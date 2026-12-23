@@ -249,6 +249,7 @@ _nhlApplyTheme();
   <button class="tab-btn active" onclick="switchTab('up')">UPLOAD</button>
   <button class="tab-btn" onclick="switchTab('res')">RESULTS</button>
   <button class="tab-btn" onclick="switchTab('tracker')">TRACKER</button>
+  <button class="tab-btn" onclick="switchTab('sec')">SECONDARY MODEL</button>
   <button class="tab-btn" onclick="switchTab('ag')" style="display:none;">AUTO GRADE</button>
   <button class="tab-btn" onclick="switchTab('totals')">TOTALS</button>
   <button class="tab-btn" onclick="switchTab('discord')">DISCORD</button>
@@ -1287,25 +1288,35 @@ function switchTab(t){
   currentTab = t;
   document.getElementById('up-tab').style.display=t==='up'?'block':'none';
   document.getElementById('res-tab').style.display=t==='res'?'block':'none';
-  document.getElementById('tracker-tab').style.display=t==='tracker'?'block':'none';
+  document.getElementById('tracker-tab').style.display=(t==='tracker'||t==='sec')?'block':'none';
   document.getElementById('autograde-tab').style.display=t==='ag'?'block':'none';
   document.getElementById('totals-tab').style.display=t==='totals'?'block':'none';
   document.getElementById('discord-tab').style.display=t==='discord'?'block':'none';
   document.getElementById('solo-tab').style.display=t==='solo'?'block':'none';
   document.getElementById('expected-tab').style.display=t==='expected'?'block':'none';
   document.getElementById('model-tab').style.display=t==='model'?'block':'none';
-  document.querySelectorAll('.tab-btn').forEach((b,i)=>b.classList.toggle('active',['up','res','tracker','ag','totals','discord','solo','model','expected'][i]===t));
+  document.querySelectorAll('.tab-btn').forEach((b,i)=>b.classList.toggle('active',['up','res','tracker','sec','ag','totals','discord','solo','model','expected'][i]===t));
   if(t==='model') renderNhlModelTab();
   if(t==='solo') renderNhlSoloTab();
   if(t==='expected') renderNhlExpected();
   if(t==='discord') renderNhlDiscordTab();
   if(t==='totals') renderNhlTotals();
-  if(t==='tracker') renderTracker();
+  if(t==='tracker'||t==='sec') renderTracker();
   if(t==='ag') renderAutoGrade();
   if(t==='res') { renderNhlPsPanel(); _nhlPaintModelSummary(); }
 }
 
 let bets = [];
+// ── Secondary Model: 3 sources at 3%+ and the 4th negative. Same bet store, flagged sec:true; shown on its own
+// SECONDARY MODEL tab (the tracker, filtered) and left out of the main tracker, stats, recaps and Nick's auto-send.
+function _nhlOnTracker() { return currentTab === "tracker" || currentTab === "sec"; }
+function _nhlViewIsSec() { return currentTab === "sec"; }
+function _nhlMainBets() { return bets.filter(b => !b.sec); }
+function _nhlSecBets() { return bets.filter(b => b.sec); }
+function _nhlViewBets() { return _nhlViewIsSec() ? _nhlSecBets() : _nhlMainBets(); }
+const NHL_SEC_DISMISS_KEY = "nhl_sec_dismissed_v1";
+function _nhlSecDismissed() { try { return new Set(JSON.parse(localStorage.getItem(NHL_SEC_DISMISS_KEY) || "[]")); } catch (e) { return new Set(); } }
+function _nhlSecDismiss(key) { try { const s = [..._nhlSecDismissed(), key].slice(-500); localStorage.setItem(NHL_SEC_DISMISS_KEY, JSON.stringify(s)); } catch (e) {} }
 let modalPlayer = "";
 let modalPos = "";
 
@@ -1442,7 +1453,7 @@ async function clearNhlAllCache() {
   bets = [];
   nhlPsBySource = { stok: [], rg: [], roto: [], saber: [] };
   _nhlLiveLineCache = {};
-  if (currentTab === "tracker") renderTracker();
+  if (_nhlOnTracker()) renderTracker();
   if (currentTab === "res") renderNhlPsPanel();
   showNhlToast("Cache cleared — starting fresh.");
 }
@@ -1652,7 +1663,7 @@ function saveBet() {
   bets.unshift(bet);
   saveBets();
   closeTrackModal();
-  if (currentTab === "tracker") renderTracker();
+  if (_nhlOnTracker()) renderTracker();
   copyVal(`${modalPlayer} ${ou} ${line} ${stat}`);
 }
 
@@ -1679,6 +1690,7 @@ function deleteBet(id) {
     nhlModelLog.forEach(x => { if (nn(x.player) === nn(del.player) && x.gameDateIso === day) x.dismissed = true; });
     _nhlModelSave();
   }
+  if (del && del.sec) _nhlSecDismiss(nn(del.player) + "|" + _ymdLocal(new Date(del.date)));
   bets = bets.filter(b => b.id !== id);
   deleteBetFromDB(id);
   renderTracker();
@@ -1732,6 +1744,7 @@ function _nhlBetDayMs(b) {
 }
 function buildNhlRecapText(opts) {
   opts = opts || {};
+  const bets = opts.sec ? _nhlSecBets() : _nhlMainBets();
   const settled = bets.filter(b => b.result && b.result !== "pending" && !isNaN(_nhlBetDayMs(b)));
   if (!settled.length) return null;
   const targetMs = opts.dayMs != null ? opts.dayMs : Math.max(...settled.map(_nhlBetDayMs));
@@ -1771,7 +1784,7 @@ function buildNhlRecapText(opts) {
   return { text: lines.join("\n"), count: dayBets.length, label: `${td.getMonth() + 1}/${td.getDate()}` };
 }
 function copyNhlRecap() {
-  const r = buildNhlRecapText();
+  const r = buildNhlRecapText({ sec: _nhlViewIsSec() });
   if (!r) { showNhlToast("No graded bets to recap"); return; }
   // Game times fill in the background; if any land after this copy, say so.
   nhlBackfillCrossTimes().then(n => { if (n) showNhlToast("Game times added — hit Recap again"); }).catch(() => {});
@@ -1887,6 +1900,7 @@ function _nhlDashKpis(cards) {
   return `<div class="dkpis">${cards.map(([label, val, sub, color]) => `<div class="dkpi"><div class="dk-l">${label}</div><div class="dk-v" style="color:${color || "#fff"};">${val}</div><div class="dk-s">${sub || "&nbsp;"}</div></div>`).join("")}</div>`;
 }
 function _nhlTrackerDashHtml(d) {
+  const bets = _nhlViewBets();
   const row = (label, v, sub) => ({ label, sub, w: v.hits || v.h || 0, l: (v.total != null ? v.total - (v.hits || 0) : v.m) || 0, pl: v.pl || 0, staked: v.staked || 0 });
   const c = v => v > 0 ? "#22c55e" : v < 0 ? "#f87171" : "#fff";
   const clv = _nhlClvSummary();
@@ -1953,14 +1967,15 @@ function _nhlStoreLiveBooks(refreshed) {
 async function refreshNhlTrackerPrices(force) {
   if (_nhlTrackerPricesBusy) return;
   if (!force && Date.now() - _nhlTrackerPricesAt < 5 * 60 * 1000) return;
-  const open = nhlPendingForSend().filter(b => b.stat === "SOG" || !b.stat);
+  const open = nhlPendingForSend("all").filter(b => b.stat === "SOG" || !b.stat);
   if (!open.length) return;
   _nhlTrackerPricesBusy = true; _nhlTrackerPricesAt = Date.now();
   const btn = document.getElementById("nhl-prices-btn"); if (btn) btn.textContent = "↻ …";
   try { _nhlStoreLiveBooks(await _nhlRefreshPicksForCard(open)); } catch (e) { console.warn("[NHL] tracker price refresh", e && e.message); }
-  finally { _nhlTrackerPricesBusy = false; if (currentTab === "tracker") renderTracker(); }
+  finally { _nhlTrackerPricesBusy = false; if (_nhlOnTracker()) renderTracker(); }
 }
 function renderTracker() {
+  const bets = _nhlViewBets(), isSec = _nhlViewIsSec();
   const el = document.getElementById("tracker-tab");
   setTimeout(() => refreshNhlTrackerPrices(false), 0);
   try { _nhlTopUpLateSources(); } catch (e) { console.warn("[NHL] late-source top-up", e && e.message); }
@@ -2155,7 +2170,7 @@ function renderTracker() {
   el.innerHTML = `
     <div style="padding:0">
       <div id="tracker-controls">
-        <span style="font-size:16px;font-weight:800;color:#fff;">${bets.length} Bets Tracked</span>
+        <span style="font-size:16px;font-weight:800;color:#fff;">${isSec ? `<span style="color:#c4b5fd;">SECONDARY MODEL</span> · ` : ""}${bets.length} Bets Tracked</span>${isSec ? `<span style="font-size:12px;color:#9fb8d6;margin-left:8px;">3 sources at 3%+, the 4th negative · never auto-sent</span>` : ""}
         <span style="font-size:11px;color:#22c55e;background:#22c55e15;border:1px solid #22c55e33;border-radius:4px;padding:2px 8px;">● Auto-saved</span>
         <span style="color:#0d2035;font-size:12px;">|</span>
         <span style="font-size:13px;color:#7ab3e0;">${pending.length} pending${(() => { const t = _ymdLocal(new Date()), old = pending.filter(b => _ymdLocal(new Date(b.date)) < t); return old.length ? ` <span style="color:#f59e0b;" title="${old.map(b => escapeHtmlBasic(b.player + " · " + b.date)).join(", ")}">(${old.length} from earlier days, not sent: ${old.map(b => escapeHtmlBasic(b.player)).join(", ")})</span>` : ""; })()} · ${settled.length} settled</span>
@@ -2175,7 +2190,7 @@ function renderTracker() {
         <button id="me-btn" onclick="sendNhlCard('me')" title="For you only: open bets where FanDuel, Novig or ProphetX is within 10 cents of play-to" style="background:#0a1628;border:1px solid #0d2035;color:#00cc66;
           border-radius:6px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;
           font-family:'Inter',sans-serif;">🖼 My Card (FD/NV/PX)</button>
-        <button id="recheck-btn" onclick="recheckNhlEnsembleOpen()" title="Re-run the ensemble rules on today's open bets at the current live prices" style="background:#0a1628;border:1px solid #0d2035;color:#eab308;border-radius:6px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">🔄 Recheck ensemble</button>
+        ${isSec ? "" : `<button id="recheck-btn" onclick="recheckNhlEnsembleOpen()" title="Re-run the ensemble rules on today's open bets at the current live prices" style="background:#0a1628;border:1px solid #0d2035;color:#eab308;border-radius:6px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">🔄 Recheck ensemble</button>`}
         <button onclick="openQuickGrade()" style="background:#0066cc;border:none;color:#fff;border-radius:6px;padding:7px 16px;font-size:13px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">⚡ Quick Grade</button>
         <button id="tracker-export-btn" onclick="exportBets()">Backup to file</button>
         <button id="tracker-import-btn" onclick="importBets()">Restore from file</button>
@@ -2214,7 +2229,7 @@ document.addEventListener("DOMContentLoaded", () => {
   renderNhlPsPanel();
   initDB().then(() => loadBets()).then(() => {
     setTimeout(() => { _nhlCarryModelPicks().catch(e => console.warn("[NHL ensemble] carry", e && e.message)); }, 1500);
-    if (currentTab === "tracker") renderTracker();
+    if (_nhlOnTracker()) renderTracker();
     _nhlStartAutoGradePolling();
   });
   startScoreboardTicker();
@@ -2696,7 +2711,7 @@ async function nhlBackfillCrossTimes() {
       const clk = await _nhlHitClockFromPbp(ev.id, b.player, b.stat, parseFloat(b.line), b.actual);
       if (clk) { b.hitAtTime = clk; filled++; }
     }
-    if (filled) { saveBets(); if (currentTab === "tracker") renderTracker(); }
+    if (filled) { saveBets(); if (_nhlOnTracker()) renderTracker(); }
   } catch (e) { console.warn("[NHL grade] crossing-time backfill failed", e && e.message); }
   finally { _nhlCrossBusy = false; }
   return filled;
@@ -2825,7 +2840,7 @@ function _nhlExpInputs() { try { return JSON.parse(localStorage.getItem(NHL_EXP_
 function _nhlExpSet(k, v) { const o = _nhlExpInputs(); if (v === "" || v == null) delete o[k]; else o[k] = v; try { localStorage.setItem(NHL_EXP_KEY, JSON.stringify(o)); } catch (e) {} renderNhlExpected(); }
 function renderNhlExpected() {
   const el = document.getElementById("expected-tab"); if (!el) return;
-  const props = bets.filter(b => b.stat === "SOG" || !b.stat);
+  const props = _nhlMainBets().filter(b => b.stat === "SOG" || !b.stat);
   const settled = props.filter(b => b.result === "hit" || b.result === "miss"), voids = props.filter(b => b.result === "void").length;
   const plOf = b => b.result === "hit" ? b.toWin : b.result === "miss" ? -b.stake : 0;
   const w = settled.filter(b => b.result === "hit").length, n = settled.length;
@@ -3042,7 +3057,7 @@ async function runNhlModel(opts) {
     const iso = _ymdLocal(new Date());
     delete _nhlLiveLineCache[iso]; // fresh prices
     const byPL = await _nhlGetLiveLinesForDate(iso);
-    const rows = [], soloHits = [], otherBookPlays = [];
+    const rows = [], soloHits = [], otherBookPlays = [], secRows = [];
     const evalMap = {};   // every main-line player: each side's best price + each source's EV (Results tab "MODEL" column)
     // Each player's main line only = the line the most books quote (alt rows don't count; ties go to the
     // line Pinnacle has, then the lower line). Alt / ladder lines are skipped for the model and solo sources.
@@ -3126,7 +3141,12 @@ async function runNhlModel(opts) {
         have.forEach(src => { evs[src] = Math.round((_nhlPoissonHit(ou, line, projs[src]) * d - 1) * 1000) / 10; });
         const vals = have.map(s => evs[s]);
         const qual = vals.filter(e => e >= NHL_PS_QUAL_EV).length, minEv = Math.min(...vals);
-        if (qual < 3 || minEv < 0) continue;
+        if (qual < 3) continue;
+        if (minEv < 0) {   // Secondary Model: 3 at 3%+, the 4th negative
+          const anchor2 = _nhlAnchorKey(have, evs), fp2 = _nhlPoissonHit(ou, line, projs[anchor2]);
+          secRows.push({ player, line, ou, home, away, gameDateIso: iso, game: away + " @ " + home, odds: live.price, book: live.book, projs, evs, qual, minEv, anchor: anchor2, fairProb: fp2 });
+          continue;
+        }
         // Fair = worst source that clears the bar, else the second-worst (same anchor as the ensemble).
         const anchor = _nhlAnchorKey(have, evs);
         const fairProb = _nhlPoissonHit(ou, line, projs[anchor]);
@@ -3181,13 +3201,14 @@ async function runNhlModel(opts) {
     try { tracked.logged = await _nhlCarryModelPicks(); } catch (e) {}
     // New plays go to Nick's channel as soon as the run is done (only ones this run just added to the tracker).
     const newIds = bets.filter(b => !idsBefore.has(b.id) && b.result === "pending").map(b => b.id);
-    if (newIds.length) setTimeout(() => sendNhlCard("nick", { auto: true, ids: newIds }).catch(e => console.warn("[NHL] auto Nick send", e && e.message)), 0);
+    try { tracked.sec = await _nhlLogSecRows(secRows); } catch (e) { console.warn("[NHL] secondary log", e && e.message); }
+    if (newIds.length) setTimeout(() => sendNhlCard("nick", { auto: true, ids: newIds, view: "main" }).catch(e => console.warn("[NHL] auto Nick send", e && e.message)), 0);
     // No plays at all today → one line to Nick's channel ("5 games ran: **Zero NHL props**"), once per day.
     if (!rows.length) {
       const gameSet = new Set(); Object.values(byPL).forEach(ents => { const e = ents && ents[0]; if (e && e.home && e.away) gameSet.add(_nhlTeamCanon(e.away) + "@" + _nhlTeamCanon(e.home)); });
       setTimeout(() => _nhlNickZeroPost(gameSet.size, iso).catch(e => console.warn("[NHL] zero-props post", e && e.message)), 0);
     }
-    if (!opts.silent || newCount || tracked.logged) showNhlToast(`Ensemble: ${rows.length} pick${rows.length === 1 ? "" : "s"}${tracked.logged ? ` · ${tracked.logged} logged to tracker` : ""}${tracked.waiting ? ` · waiting on ${tracked.waiting} (load all 4 sources)` : ""}`);
+    if (!opts.silent || newCount || tracked.logged || tracked.sec) showNhlToast(`Ensemble: ${rows.length} pick${rows.length === 1 ? "" : "s"}${tracked.logged ? ` · ${tracked.logged} logged to tracker` : ""}${tracked.sec ? ` · ${tracked.sec} to Secondary Model` : ""}${tracked.waiting ? ` · waiting on ${tracked.waiting} (load all 4 sources)` : ""}`);
   } catch (e) { console.error("[NHL model] run failed", e); showNhlToast("Model run failed: " + (e && e.message)); }
   finally { _nhlModelBusy = false; renderNhlModelTab(); try { _nhlPaintModelSummary(); } catch (e) {} }
 }
@@ -3458,7 +3479,7 @@ async function _nhlModelLogToTracker(rows) {
       anchorFairProb: m.fairProb, anchorFairOdds: p2american(m.fairProb), anchorEv: m.anchorEv };
     try { const rt = await _nhlToTrackerPrice(r); if (rt && await _nhlPsLogRow(rt)) { const b = bets[0]; if (b && b.player === m.player) b._modelFed = true; logged++; } } catch (e) { console.warn("[NHL ensemble] log failed", m.player, e && e.message); }
   }
-  if (logged) { saveBets(); if (currentTab === "tracker") renderTracker(); }
+  if (logged) { saveBets(); if (_nhlOnTracker()) renderTracker(); }
   return { logged, waiting: 0 };
 }
 // Open model picks from before the ensemble switched over (or from any run that didn't log) go into the
@@ -3481,12 +3502,30 @@ async function _nhlModelTrackAnyway(key) {
   if (!n) showNhlToast("Couldn't add it — check the tracker for another bet on this player today");
   renderNhlModelTab();
 }
+// Secondary Model picks from a run go straight into the tracker flagged sec (first price sticks; one per player a day;
+// a player already in the main tracker that day is skipped; deleted ones stay out). Never auto-sent anywhere.
+async function _nhlLogSecRows(secRows) {
+  const dismissed = _nhlSecDismissed(); let n = 0;
+  for (const x of secRows || []) {
+    if (dismissed.has(nn(x.player) + "|" + x.gameDateIso)) continue;
+    const have = Object.keys(x.projs || {});
+    let team = "";
+    for (const src of PS_SOURCE_KEYS_NHL) { const v = Object.values(srcs[src] || {}).find(e => e && nn(e.name) === nn(x.player) && e.team); if (v) { team = _nhlTeamCanon(v.team); break; } }
+    const r = { player: x.player, team, game: x.game, gameDateIso: x.gameDateIso, ou: x.ou, line: x.line, odds: x.odds, book: x.book,
+      proj: have.reduce((a, k) => a + x.projs[k], 0) / have.length, sourcesAgreed: have, requiredQual: have.length, missingSrc: null, missingProj: null,
+      sourceProjs: x.projs, sourceEvs: x.evs, qualCount: x.qual, minEv: x.minEv, anchorFairProb: x.fairProb, anchorFairOdds: p2american(x.fairProb), anchorEv: x.evs[x.anchor],
+      _asIs: true, _sec: true };
+    if (await _nhlPsLogRow(r)) { const b = bets[0]; if (b && b.player === x.player) { b.sec = true; n++; } }
+  }
+  if (n) { saveBets(); if (_nhlOnTracker()) renderTracker(); }
+  return n;
+}
 async function _nhlCarryModelPicks() {
   const today = _ymdLocal(new Date());
   // Every open model pick that isn't in the tracker right now (so deleting old ensemble bets lets the model's
   // pick for that player in) — except ones you deleted from the tracker yourself (dismissed).
   const open = nhlModelLog.filter(x => x.result === "pending" && x.gameDateIso >= today && !x.dismissed
-    && !bets.some(b => nn(b.player) === nn(x.player) && _ymdLocal(new Date(b.date)) === x.gameDateIso));
+    && !bets.some(b => !b.sec && nn(b.player) === nn(x.player) && _ymdLocal(new Date(b.date)) === x.gameDateIso));
   let n = 0;
   for (const x of open) {
     const have = Object.keys(x.projs || {}); if (have.length < PS_SOURCE_KEYS_NHL.length) continue; // all 4 sources or it doesn't go in
@@ -3507,7 +3546,7 @@ async function _nhlCarryModelPicks() {
       if (await _nhlPsLogRow(rt)) { const b = bets[0]; if (b && b.player === x.player) b._modelFed = true; n++; }
     } catch (e) { console.warn("[NHL ensemble] carry failed", x.player, e && e.message); }
   }
-  if (n) { saveBets(); if (currentTab === "tracker") renderTracker(); showNhlToast(`Moved ${n} open model pick${n === 1 ? "" : "s"} into the tracker`); }
+  if (n) { saveBets(); if (_nhlOnTracker()) renderTracker(); showNhlToast(`Moved ${n} open model pick${n === 1 ? "" : "s"} into the tracker`); }
   return n;
 }
 // Today's PropShop-ensemble picks (current Ensemble tab + anything already logged today).
@@ -3742,7 +3781,7 @@ async function runAutoGrade(opts) {
       }
     }
 
-    if (graded) { saveBets(); if (currentTab === "tracker") renderTracker(); }
+    if (graded) { saveBets(); if (_nhlOnTracker()) renderTracker(); }
     _nhlMaybePostDailyRecap().catch(() => {});
     if (!opts.silent) agLog.push(graded ? ("✓ " + graded + " bet" + (graded === 1 ? "" : "s") + " graded and saved to tracker!") : "No completed games among pending bets yet.");
     else if (graded) showNhlToast(graded + " bet" + (graded === 1 ? "" : "s") + " auto-graded");
@@ -3885,6 +3924,7 @@ function _nhlClvCellForBet(bet) {
 // closes have no real cents value, so they count toward "tracked" but not
 // toward the average.
 function _nhlClvSummary() {
+  const bets = _nhlViewBets();
   const perBook = {};
   NHL_CLV_BOOKS.forEach(book => {
     const withClv = bets.filter(b => b.clv && b.clv[book]);
@@ -3914,7 +3954,7 @@ async function runNhlClvCapture(opts) {
   try { fixtures = await ooNhlFixtures(); } catch (e) { console.warn("[NHL CLV] fixtures fetch failed", e && e.message); return 0; }
   let set = 0;
   for (const b of need) { try { if (await nhlFetchClvForBet(b, fixtures)) set++; } catch (e) { console.warn("[NHL CLV] failed for", b.player, e && e.message); } }
-  if (set) { saveBets(); if (currentTab === "tracker") renderTracker(); if (!opts.silent) showNhlToast("CLV set on " + set + " bet" + (set === 1 ? "" : "s")); }
+  if (set) { saveBets(); if (_nhlOnTracker()) renderTracker(); if (!opts.silent) showNhlToast("CLV set on " + set + " bet" + (set === 1 ? "" : "s")); }
   return set;
 }
 // Manual "Fetch CLV" button in the Auto Grade tab — same on-demand escape
@@ -4590,11 +4630,12 @@ function _nhlAnchorKey(keys, evs) {
 // negative. (Logging a NEW play still needs 3 at 3%+.) Needs decimal d with (3rd-best source's hit chance) × d ≥ 1.025
 // and (worst source's) × d ≥ 1.
 const NHL_PLAYTO_EV = 2.5;
-function _nhlRulePlayTo(ou, line, projs) {
+function _nhlRulePlayTo(ou, line, projs, sec) {
   const ps = PS_SOURCE_KEYS_NHL.map(k => projs && projs[k] != null ? Number(projs[k]) : null);
   if (ps.some(v => !(v > 0))) return null;
   const hits = ps.map(v => _nhlPoissonHit(ou, line, v)).sort((a, b) => b - a);
-  const d = Math.max((1 + NHL_PLAYTO_EV / 100) / hits[2], 1 / hits[hits.length - 1]);
+  // Secondary Model: the 4th source may be negative, so only the 3rd-best source sets the price.
+  const d = sec ? (1 + NHL_PLAYTO_EV / 100) / hits[2] : Math.max((1 + NHL_PLAYTO_EV / 100) / hits[2], 1 / hits[hits.length - 1]);
   if (!isFinite(d) || d <= 1) return null;
   const b = d - 1;
   return b >= 1 ? "+" + Math.ceil(b * 100) : String(-Math.floor(100 / b));   // rounded to the safe side
@@ -4702,7 +4743,7 @@ async function scanNhlOpticOdds() {
       });
     });
     saveBets();
-    if (currentTab === "tracker") renderTracker();
+    if (_nhlOnTracker()) renderTracker();
     showNhlToast(added ? `Logged ${added} qualifying pick${added === 1 ? "" : "s"} (${considered} players matched${skippedDupe ? `, ${skippedDupe} already logged` : ""})` : `No qualifying picks (${considered} players matched${skippedDupe ? `, ${skippedDupe} already logged` : ""})`);
   } catch (e) {
     console.error("[NHL SOG] scan failed", e);
@@ -4999,7 +5040,7 @@ async function importPropShopNhl() {
   // static book/price.
   const loggedCount = 0; // ensemble picks now come from the model run that follows every paste (see runNhlModel)
   if (currentTab === 'res') renderNhlPsPanel();
-  if (currentTab === 'tracker' && loggedCount) renderTracker();
+  if (_nhlOnTracker() && loggedCount) renderTracker();
   infoEl.textContent = `${_psSourceLabelNhl[psSource]}: reset to ${newCount} pick${newCount === 1 ? '' : 's'} (was ${prevCount})${collapsed ? `, collapsed ${collapsed} repeat(s)` : ''}${errors.length ? `, ${errors.length} parse error(s)` : ''}.` + (loggedCount ? ` Auto-logged ${loggedCount} 3+/4 pick${loggedCount === 1 ? '' : 's'} to the tracker.` : '');
   showNhlToast(`${_psSourceLabelNhl[psSource]}: ${newCount} picks (reset)${loggedCount ? ` · ${loggedCount} auto-logged` : ''}`);
   // Clear the paste box on every successful parse — the pasted text has
@@ -5313,7 +5354,7 @@ function _nhlAgreeOf(b) { return b._psEnsemble ? (b.psRequiredQual || 4) : 4; }
 function _nhlPsAlreadyLogged(r) {
   const gameDate = new Date(r.gameDateIso + 'T12:00:00');
   const dedupeKey = nn(r.player) + '|' + gameDate.toDateString();
-  return bets.some(b => (nn(b.player) + '|' + new Date(b.date).toDateString()) === dedupeKey);
+  return bets.some(b => (r._sec || !b.sec) && (nn(b.player) + '|' + new Date(b.date).toDateString()) === dedupeKey);
 }
 async function _nhlPsLogRow(r) {
   const gameDate = new Date(r.gameDateIso + 'T12:00:00');
@@ -5354,7 +5395,7 @@ async function logNhlPsEnsembleRow(i) {
   const r = rows[i]; if (!r) return;
   const ok = await _nhlPsLogRow(r);
   saveBets();
-  if (currentTab === 'tracker') renderTracker();
+  if (_nhlOnTracker()) renderTracker();
   showNhlToast(ok ? `Tracked ${r.player}` : `${r.player} already logged today`);
 }
 // Shared by both the manual button and the automatic post-import call —
@@ -5376,7 +5417,7 @@ async function logNhlPsEnsemble() {
   if (btn) { btn.disabled = true; btn.textContent = 'Checking live books…'; }
   const added = await _nhlAutoLogPsEnsemble();
   if (btn) { btn.disabled = false; btn.textContent = orig; }
-  if (currentTab === 'tracker' && added) renderTracker();
+  if (_nhlOnTracker() && added) renderTracker();
   showNhlToast(added ? `Logged ${added} ensemble pick${added === 1 ? '' : 's'}` : rows.length ? 'All ensemble picks already logged' : 'No 3-of-4+ agreement to log yet.');
 }
 
@@ -5432,7 +5473,7 @@ async function loadTableHeadshotsNhl(teams) {
       roster.forEach((href, key) => { if (!_tableHeadshotsNhl.has(key)) _tableHeadshotsNhl.set(key, href); });
     }));
     if (currentTab === "res") reRender();
-    if (currentTab === "tracker") renderTracker();
+    if (_nhlOnTracker()) renderTracker();
   } catch (e) { /* offline — initials fallback */ }
   finally { _nhlHeadshotsLoading = false; }
 }
@@ -5448,7 +5489,7 @@ async function loadLeagueHeadshotsNhl() {
     idx.forEach((v, key) => { if (v && v.headshot && !_tableHeadshotsNhl.has(key)) { _tableHeadshotsNhl.set(key, v.headshot); added++; } });
     if (!added) return;
     if (currentTab === "res") { reRender(); renderNhlPsPanel(); }
-    if (currentTab === "tracker") renderTracker();
+    if (_nhlOnTracker()) renderTracker();
     if (currentTab === "ag") renderAutoGrade();
   } catch (e) { /* offline — initials fallback */ }
 }
@@ -5615,7 +5656,7 @@ async function buildHeadshotMapNhl(entries) {
 // that and shows only the pick itself (player, side/line, book + price) —
 // the clean, public-facing version with no model info revealed.
 // ===========================================================================
-function nhlPendingForSend() { const today = _ymdLocal(new Date()); return bets.filter(b => b.result === "pending" && _ymdLocal(new Date(b.date)) >= today); }
+function nhlPendingForSend(view) { const today = _ymdLocal(new Date()); return bets.filter(b => (view === "all" || !!b.sec === (view === "sec")) && b.result === "pending" && _ymdLocal(new Date(b.date)) >= today); }
 
 function _ensureHtml2CanvasNhl() {
   if (window.html2canvas) return Promise.resolve(window.html2canvas);
@@ -5744,6 +5785,7 @@ function _nhlFmtUsd(n) {
 // Settled record for My card: each source on its own (bets that source agreed on) and the exact
 // source group, both on the same side (over/under) as the pick being shown.
 function _nhlSourceRecords() {
+  const bets = _nhlViewBets();
   const rec = {};
   const add = (k, b) => { const r = rec[k] || (rec[k] = { w: 0, l: 0, pl: 0 }); if (b.result === "hit") { r.w++; r.pl += b.toWin; } else { r.l++; r.pl -= b.stake; } };
   bets.filter(b => b.result === "hit" || b.result === "miss").forEach(b => {
@@ -5849,7 +5891,7 @@ async function _buildNhlCard(picks, mode, cardOpts) {
     // Nick's card: our settled record + units on this exact line and side (e.g. every Under 2.5 we've bet), under the line.
     const lsRec = (() => {
       if (!forNick) return "";
-      const st = bets.filter(x => (x.stat === "SOG" || !x.stat) && (x.result === "hit" || x.result === "miss") && Number(x.line) === Number(b.line) && (x.ou === "over") === (b.ou === "over"));
+      const st = bets.filter(x => !!x.sec === !!b.sec && (x.stat === "SOG" || !x.stat) && (x.result === "hit" || x.result === "miss") && Number(x.line) === Number(b.line) && (x.ou === "over") === (b.ou === "over"));
       if (!st.length) return `<div style="font-size:10px;color:#94a3b8;margin-top:5px;white-space:nowrap;">new spot</div>`;
       const w = st.filter(x => x.result === "hit").length, pl = st.reduce((a, x) => a + (x.result === "hit" ? Number(x.toWin) || 0 : -(Number(x.stake) || 0)), 0);
       const col = pl > 0 ? "#16a34a" : pl < 0 ? "#dc2626" : "#64748b";
@@ -6031,7 +6073,7 @@ async function _nhlRefreshPicksForCard(picks) {
 function _nhlCents(am) { am = Number(am); return am >= 100 ? am - 100 : am <= -100 ? am + 100 : 0; }
 function _nhlShiftCents(am, c) { const v = _nhlCents(am) + c; return v >= 0 ? Math.round(v + 100) : Math.round(v - 100); }
 function _nhlCardPlayTo(b) {
-  if (b._psEnsemble && b.stat === "SOG" && b.sourceProjs) { const pt = _nhlRulePlayTo(b.ou, b.line, b.sourceProjs); if (pt != null) return pt; }
+  if (b._psEnsemble && b.stat === "SOG" && b.sourceProjs) { const pt = _nhlRulePlayTo(b.ou, b.line, b.sourceProjs, b.sec); if (pt != null) return pt; }
   return _nhlCardPlayToOld(b);
 }
 function _nhlCardPlayToOld(b) { return b._psEnsemble && b.fairProb != null ? _nhlPlayToFromProb(_nhlBetFairProb(b), NHL_PS_QUAL_EV) : (b.playTo != null ? b.playTo : null); }
@@ -6073,7 +6115,7 @@ function _nhlLiveGate(b) {
 function _nhlStillInRange(b, opts) {
   // A logged ensemble pick with all 4 projections: play-to already carries the whole rule (3 at 2.5%+, none negative).
   if (b._psEnsemble && b.stat === "SOG" && b.sourceProjs) {
-    const ptA = _nhlRulePlayTo(b.ou, b.line, b.sourceProjs), oA = parseInt(b.odds, 10);
+    const ptA = _nhlRulePlayTo(b.ou, b.line, b.sourceProjs, b.sec), oA = parseInt(b.odds, 10);
     if (ptA != null && !isNaN(oA)) return oA >= parseInt(ptA, 10);
   }
   const g = opts && opts.playToOnly ? null : _nhlLiveGate(b);
@@ -6217,7 +6259,7 @@ function _nhlPaintDiscordBox() { const el = document.getElementById("nhl-discord
 let _nhlRecheck = null; // { at, rows }
 async function recheckNhlEnsembleOpen() {
   const iso = _ymdLocal(new Date());
-  const open = bets.filter(b => b.result === "pending" && b.stat === "SOG" && _ymdLocal(new Date(b.date)) === iso && b.sourceProjs && Object.keys(b.sourceProjs).length);
+  const open = bets.filter(b => !b.sec && b.result === "pending" && b.stat === "SOG" && _ymdLocal(new Date(b.date)) === iso && b.sourceProjs && Object.keys(b.sourceProjs).length);
   const btn = document.getElementById("recheck-btn"), orig = btn ? btn.textContent : "";
   if (btn) { btn.disabled = true; btn.textContent = "Checking prices…"; }
   try {
@@ -6343,7 +6385,7 @@ function setNhlDiscordWebhook() {
   if (v && !/^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+/.test(v)) { alert("That doesn't look like a Discord webhook URL (https://discord.com/api/webhooks/…)."); return; }
   try { localStorage.setItem(NHL_DISCORD_HOOK_KEY, v || "none"); } catch (e) {}   // "none" = asked, use copy/paste
   showNhlToast(v ? "Discord webhook saved — Send to Discord now posts straight to the channel" : "Discord webhook off — back to copy/paste");
-  if (currentTab === "tracker") renderTracker();
+  if (_nhlOnTracker()) renderTracker();
   if (currentTab === "discord") renderNhlDiscordTab();
 }
 // Nick's card: its own webhook + role, same idea (asked once on the first Send to Nick; shift-click to change).
@@ -6583,7 +6625,7 @@ function setNhlRecapWebhook() {
   // Days already finished before the webhook existed aren't posted retroactively.
   if (v) { try { const done = JSON.parse(localStorage.getItem(NHL_RECAP_POSTED_KEY) || "[]"); bets.forEach(b => { if (b.result !== "pending") { const d = _ymdLocal(new Date(_nhlBetDayMs(b))); if (!done.includes(d) && !bets.some(x => x.result === "pending" && _nhlBetDayMs(x) === _nhlBetDayMs(b))) done.push(d); } }); localStorage.setItem(NHL_RECAP_POSTED_KEY, JSON.stringify([...new Set(done)].slice(-90))); } catch (e) {} }
   showNhlToast(v ? "Recap webhook saved — each day's recap posts once its bets are graded" : "Recap webhook off");
-  if (currentTab === "tracker") renderTracker();
+  if (_nhlOnTracker()) renderTracker();
   if (currentTab === "discord") renderNhlDiscordTab();
 }
 function _nhlBetClvCents(b) {
@@ -6615,6 +6657,7 @@ function _nhlRecapMark(kind, day, key, list) {
 }
 function _nhlRecapCookie(kind, day) { try { return document.cookie.includes(`nhl_recap_${kind}_${day}=1`); } catch (e) { return false; } }
 async function _nhlMaybePostDailyRecapRun() {
+  const bets = _nhlMainBets();   // the daily recap is the main model only
   const toDiscord = !!_nhlRecapHook(), toSalt = typeof _nhlSaltTg === "function" && !!_nhlSaltTg();
   if (!toDiscord && !toSalt) return;
   const load = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
@@ -6698,7 +6741,8 @@ async function sendNhlCard(mode, opts) {
   if (!auto && mode === "discord" && !_nhlDiscordHookAsked()) setNhlDiscordWebhook();   // first time only; shift-click the button to change it
   if (!auto && mode === "nick" && !_nhlNickHookAsked()) setNhlNickWebhook();
   if (!auto && mode === "salt" && !_nhlSaltTgAsked()) setNhlSaltTelegram();
-  let all = nhlPendingForSend();
+  const view = opts.view || (_nhlViewIsSec() ? "sec" : "main");
+  let all = nhlPendingForSend(view);
   if (auto) { const want = new Set(opts.ids || []); const t0 = _ymdLocal(new Date()); all = all.filter(b => want.has(b.id) && !(b.sentTo && b.sentTo[_nhlSentKey(mode)] === t0)); if (!all.length) return; }
   if (!all.length) { alert("No pending picks to send."); return; }
   const today = _ymdLocal(new Date());
