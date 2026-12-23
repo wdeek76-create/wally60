@@ -256,6 +256,7 @@ _nhlApplyTheme();
   <button class="tab-btn" onclick="switchTab('solo')">SOLO SOURCES</button>
   <button class="tab-btn" onclick="switchTab('model')" style="display:none;">MODEL</button>
   <button class="tab-btn" onclick="switchTab('expected')">EXPECTED</button>
+  <button class="tab-btn" onclick="switchTab('sched')">SCHEDULE</button>
 </div>
 <div id="main">
   <div id="up-tab">
@@ -1331,10 +1332,12 @@ function switchTab(t){
   document.getElementById('solo-tab').style.display=t==='solo'?'block':'none';
   document.getElementById('expected-tab').style.display=t==='expected'?'block':'none';
   document.getElementById('model-tab').style.display=t==='model'?'block':'none';
-  document.querySelectorAll('.tab-btn').forEach((b,i)=>b.classList.toggle('active',['up','res','tracker','sec','ag','totals','discord','solo','model','expected'][i]===t));
+  document.getElementById('sched-tab').style.display=t==='sched'?'block':'none';
+  document.querySelectorAll('.tab-btn').forEach((b,i)=>b.classList.toggle('active',['up','res','tracker','sec','ag','totals','discord','solo','model','expected','sched'][i]===t));
   if(t==='model') renderNhlModelTab();
   if(t==='solo') renderNhlSoloTab();
   if(t==='expected') renderNhlExpected();
+  if(t==='sched') renderNhlSchedule();
   if(t==='discord') renderNhlDiscordTab();
   if(t==='totals') renderNhlTotals();
   if(t==='tracker'||t==='sec') renderTracker();
@@ -2602,6 +2605,81 @@ function nhlBuildLookupOO(fixtures, prMap) {
 }
 
 // ── ESPN fallback — only consulted for a player OpticOdds' results miss ───
+// ── SCHEDULE tab: the next 10 days from ESPN's scoreboard (one call per day, cached 5 min) ──
+const NHL_SCHED_DAYS = 10;
+let _nhlSchedCache = {};   // ymd -> {at, games}
+async function _nhlSchedDay(dateIso) {
+  const c = _nhlSchedCache[dateIso];
+  if (c && Date.now() - c.at < 300000) return c.games;
+  const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard?dates=${dateIso.replace(/-/g, "")}`);
+  if (!r.ok) throw new Error("ESPN said " + r.status);
+  const j = await r.json();
+  const games = (j.events || []).map(e => {
+    const comp = (e.competitions || [])[0] || {}, st = (comp.status || e.status || {}).type || {};
+    const side = ha => { const t = (comp.competitors || []).find(x => x.homeAway === ha) || {}; const tm = t.team || {};
+      return { abbr: String(tm.abbreviation || "").toUpperCase(), name: tm.shortDisplayName || tm.displayName || tm.abbreviation || "", score: t.score,
+        rec: ((t.records || []).find(x => x.type === "total" || x.name === "overall") || (t.records || [])[0] || {}).summary || "" }; };
+    const tv = [...new Set((comp.broadcasts || []).flatMap(b => b.names || []).concat((comp.geoBroadcasts || []).filter(g => g.type && g.type.shortName === "TV" && g.market && g.market.type === "National").map(g => g.media && g.media.shortName)).filter(Boolean))];
+    const odds = (comp.odds || [])[0] || null;
+    return { id: e.id, date: e.date, state: st.state || "pre", detail: st.shortDetail || "", away: side("away"), home: side("home"),
+      venue: (comp.venue || {}).fullName || "", tv, ou: odds && odds.overUnder != null ? odds.overUnder : null, line: odds ? odds.details || "" : "" };
+  }).sort((a, b) => new Date(a.date) - new Date(b.date));
+  _nhlSchedCache[dateIso] = { at: Date.now(), games };
+  return games;
+}
+let _nhlSchedBusy = false;
+async function renderNhlSchedule(force) {
+  const el = document.getElementById("sched-tab"); if (!el || _nhlSchedBusy) return;
+  if (force) _nhlSchedCache = {};
+  const days = []; const d0 = new Date(); d0.setHours(12, 0, 0, 0);
+  for (let i = 0; i < NHL_SCHED_DAYS; i++) { const d = new Date(d0.getTime() + i * 86400000); days.push(_ymdLocal(d)); }
+  if (!el.innerHTML) el.innerHTML = `<div style="color:#9fb8d6;font-size:14px;">Loading schedule…</div>`;
+  _nhlSchedBusy = true;
+  let res;
+  try { res = await Promise.all(days.map(iso => _nhlSchedDay(iso).then(g => ({ iso, games: g }), err => ({ iso, games: null, err: err.message })))); }
+  finally { _nhlSchedBusy = false; }
+  // ESPN files late games under the US date; regroup every game by the local calendar day it starts on.
+  const byDay = {}; days.forEach(iso => byDay[iso] = []); const seen = new Set();
+  res.forEach(r => (r.games || []).forEach(g => { if (seen.has(g.id)) return; seen.add(g.id); const iso = _ymdLocal(new Date(g.date)); if (byDay[iso]) byDay[iso].push(g); }));
+  const failed = res.filter(r => !r.games).length;
+  const canon = t => _nhlTeamCanon(t);
+  const openFor = g => bets.filter(b => b.result === "pending" && b.game && _ymdLocal(new Date(b.date)) === _ymdLocal(new Date(g.date))
+    && (() => { const [a, h] = String(b.game).split("@").map(x => canon(x.trim())); return a === canon(g.away.abbr) && h === canon(g.home.abbr); })());
+  const today = days[0];
+  const teamCell = (t, right) => `<span style="display:inline-flex;align-items:center;gap:8px;${right ? "flex-direction:row-reverse;" : ""}">${teamLogoImgNhl(t.abbr, 26)}<span style="text-align:${right ? "right" : "left"};"><b style="color:#fff;font-size:15px;">${escapeHtmlBasic(t.name)}</b><div style="font-size:11px;color:#7ab3e0;">${escapeHtmlBasic(t.abbr)}${t.rec ? " · " + escapeHtmlBasic(t.rec) : ""}</div></span></span>`;
+  const row = g => {
+    const t = new Date(g.date), time = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const live = g.state === "in", fin = g.state === "post";
+    const mid = fin || live
+      ? `<b style="font-size:17px;color:#fff;font-family:'IBM Plex Mono',monospace;">${g.away.score ?? ""} – ${g.home.score ?? ""}</b><div style="font-size:11px;font-weight:700;color:${live ? "#22c55e" : "#9fb8d6"};">${escapeHtmlBasic(g.detail)}</div>`
+      : `<b style="font-size:15px;color:#fff;">${time}</b><div style="font-size:11px;color:#7ab3e0;">@</div>`;
+    const ob = openFor(g);
+    const meta = [g.tv.length ? "📺 " + g.tv.map(escapeHtmlBasic).join(", ") : "", g.line ? escapeHtmlBasic(g.line) : "", g.ou != null ? "O/U " + g.ou : "", g.venue ? escapeHtmlBasic(g.venue) : ""].filter(Boolean).join(" · ");
+    return `<div style="display:grid;grid-template-columns:1fr 110px 1fr;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid #0d2035;${live ? "background:#052e1a33;" : ""}">
+      <div>${teamCell(g.away)}</div><div style="text-align:center;">${mid}</div><div style="display:flex;justify-content:flex-end;">${teamCell(g.home, true)}</div>
+      ${meta || ob.length ? `<div style="grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;font-size:11px;color:#9fb8d6;"><span>${meta}</span>${ob.length ? `<span style="color:#c4b5fd;font-weight:700;">${ob.length} open bet${ob.length === 1 ? "" : "s"}: ${ob.map(b => escapeHtmlBasic(b.player) + " " + (b.ou === "over" ? "O" : "U") + b.line).join(", ")}</span>` : ""}</div>` : ""}
+    </div>`;
+  };
+  const dayHtml = iso => {
+    const list = byDay[iso], d = new Date(iso + "T12:00:00");
+    const label = iso === today ? "Today" : iso === days[1] ? "Tomorrow" : d.toLocaleDateString("en-US", { weekday: "long" });
+    const sub = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    return `<div class="dpanel wide" style="margin-bottom:12px;padding:0;overflow:hidden;">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;padding:10px 14px;background:#0a1628;">
+        <span style="font-size:15px;font-weight:800;color:#fff;">${label} <span style="color:#7ab3e0;font-weight:600;font-size:13px;">${sub}</span></span>
+        <span style="font-size:14px;font-weight:800;color:${list.length ? "#00aaff" : "#6b7f99"};">${list.length ? list.length + " game" + (list.length === 1 ? "" : "s") : "No games"}</span></div>
+      ${list.map(row).join("")}</div>`;
+  };
+  const total = days.reduce((a, iso) => a + byDay[iso].length, 0);
+  el.innerHTML = `<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap;">
+      <span style="font-size:16px;font-weight:800;color:#fff;">NHL schedule · next ${NHL_SCHED_DAYS} days</span>
+      <span style="font-size:12px;color:#9fb8d6;">${total} games · times are your local time · from ESPN</span>
+      <button class="fb" onclick="renderNhlSchedule(true)" style="margin-left:auto;">↻ Refresh</button></div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;">${days.map(iso => { const d = new Date(iso + "T12:00:00"), n = byDay[iso].length;
+      return `<div style="background:#0a1628;border:1px solid #0d2035;border-radius:8px;padding:6px 12px;text-align:center;min-width:64px;"><div style="font-size:11px;color:#7ab3e0;font-weight:700;">${iso === today ? "Today" : d.toLocaleDateString("en-US", { weekday: "short" })} ${d.getMonth() + 1}/${d.getDate()}</div><div style="font-size:20px;font-weight:800;color:${n ? "#fff" : "#4a5d78"};">${n}</div></div>`; }).join("")}</div>
+    ${failed ? `<div style="color:#f87171;font-size:13px;margin-bottom:10px;">ESPN didn't answer for ${failed} day${failed === 1 ? "" : "s"} — hit Refresh.</div>` : ""}
+    ${days.map(dayHtml).join("")}`;
+}
 let _nhlEspnScoreboardCache = {}; // dateIso -> {at, events}
 async function nhlEspnScoreboardForDate(dateIso) {
   const c = _nhlEspnScoreboardCache[dateIso];
@@ -7624,6 +7702,7 @@ function scheduleNextTickerRefresh() {
   <div id="discord-tab" style="display:none;padding:24px 32px;"></div>
   <div id="solo-tab" style="display:none;padding:24px 32px;"></div>
   <div id="expected-tab" style="display:none;padding:24px 32px;"></div>
+  <div id="sched-tab" style="display:none;padding:24px 32px;"></div>
   <div id="model-tab" style="display:none;padding:24px 32px;"></div>
 
 <!-- PROPSHOP PASTE MODAL -->
