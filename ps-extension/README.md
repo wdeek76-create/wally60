@@ -66,6 +66,10 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 - **Sims folder**: sim exports are saved in `Sims` inside the labeled-files folder (Downloads/PropShop/Sims/RGSIM-NBA 2.31pm.csv).
 - **No export on a sim error**: if the page shows an error (alert / toast) after Run simulation, auto export does nothing, so the previous run's results are not saved as a new sim.
 
+## 3.5
+
+- UPDATE LINEUPS also fetches the RotoGrinders Situation Room grid (RG impact ratings), the same way as the two lineup pages.
+
 ## 3.4
 
 - **Lineups for the NBA blender.** The blender's UPDATE LINEUPS button (and a Morning CSV upload) asks this extension for the RotoGrinders and Tabs lineup pages. Each is opened in a background tab of your own browser, read as the text a select-all copy gives, and closed again. The text goes only to the blender tab that asked; nothing is stored. Chrome asks you to approve the new site access (rotogrinders.com, app.tabsnba.com, nbablender-3.vercel.app) when you load this version.

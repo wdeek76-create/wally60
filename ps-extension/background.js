@@ -210,7 +210,7 @@ function note(title, message) {
 // The blender's UPDATE LINEUPS button asks for the RotoGrinders and Tabs lineup pages. Each is opened in a background tab of this browser
 // (so it is your own logged-in session), read as the same text a select-all copy gives, and the tab is closed again. The text goes to the
 // blender tab that asked and nowhere else; nothing is stored.
-const LINEUP_PAGES = { rg: "https://rotogrinders.com/lineups/nba", tabs: "https://app.tabsnba.com/#lineups" };
+const LINEUP_PAGES = { rg: "https://rotogrinders.com/lineups/nba", tabs: "https://app.tabsnba.com/#lineups", impact: "https://rotogrinders.com/grids/nba-dfs-injury-report-analysis-from-the-situation-room-2703084?site=fanduel" };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function pageText() {   // runs inside the page
   let t = "";
@@ -236,7 +236,7 @@ async function grabPage(url) {
 }
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || msg.type !== "psx-lineups") return;
-  const from = (sender && sender.url) || ""; if (!/^https:\/\/nbablender-3\.vercel\.app\//.test(from)) { reply({ rg: { err: "not allowed from this page" }, tabs: { err: "not allowed from this page" } }); return; }
-  Promise.all([grabPage(LINEUP_PAGES.rg), grabPage(LINEUP_PAGES.tabs)]).then(([rg, tabs]) => reply({ rg, tabs })).catch(e => reply({ rg: { err: String(e) }, tabs: { err: String(e) } }));
+  const from = (sender && sender.url) || ""; if (!/^https:\/\/nbablender-3\.vercel\.app\//.test(from)) { const no = { err: "not allowed from this page" }; reply({ rg: no, tabs: no, impact: no }); return; }
+  Promise.all([grabPage(LINEUP_PAGES.rg), grabPage(LINEUP_PAGES.tabs), grabPage(LINEUP_PAGES.impact)]).then(([rg, tabs, impact]) => reply({ rg, tabs, impact })).catch(e => { const no = { err: String(e) }; reply({ rg: no, tabs: no, impact: no }); });
   return true;
 });

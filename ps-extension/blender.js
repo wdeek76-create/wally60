@@ -9,7 +9,7 @@
     if (m.type === "psx-ping") { hello(); return; }
     if (m.type !== "psx-lineups-request") return;
     const back = r => window.postMessage(Object.assign({ type: "psx-lineups-result", id: m.id }, r || {}), location.origin);
-    if (!alive()) { back({ rg: { err: "extension was updated: refresh this page" }, tabs: { err: "extension was updated: refresh this page" } }); return; }
+    if (!alive()) { const no = { err: "extension was updated: refresh this page" }; back({ rg: no, tabs: no, impact: no }); return; }
     try { chrome.runtime.sendMessage({ type: "psx-lineups" }, r => { const e = chrome.runtime.lastError; back(r || { rg: { err: e ? e.message : "no answer" }, tabs: { err: e ? e.message : "no answer" } }); }); }
     catch (e) { back({ rg: { err: String(e && e.message || e) }, tabs: { err: String(e && e.message || e) } }); }
   });
