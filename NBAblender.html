@@ -27931,6 +27931,116 @@ function morningSetView(v) { morningView = v; renderMorning(); }
 // ENSEMBLE layout: app-style pick cards (default) or the classic table. Same data, same buttons.
 function _mLayout() { try { return localStorage.getItem("nba_morning_layout") === "table" ? "table" : "cards"; } catch (e) { return "cards"; } }
 function morningToggleLayout() { try { localStorage.setItem("nba_morning_layout", _mLayout() === "table" ? "cards" : "table"); } catch (e) {} renderMorning(); }
+// ── BOX SCORES + "WHO IS OUT" BUMPS ─────────────────────────────────────────────────────────────────────────────────────
+// Every box score of the season, pulled from ESPN, so a pick can show what the player has done in the games a teammate who is out tonight
+// did not play: usage, minutes and each stat per 36, against the games he did play.
+// STORAGE: its OWN IndexedDB database ("nba_boxscores_v1"), one record per game day. It shares nothing with the big store that holds the
+// bets, the model logs and the backups, and nothing here reads or writes those. OFF until switched on (one small on/off setting); the
+// CLEAR button empties this database and only this database.
+const BOX_DB = "nba_boxscores_v1", BOX_ON_KEY = "nba_box_on_v1", BOX_F = ["p", "t", "min", "pts", "reb", "ast", "stl", "blk", "to", "tpm", "fga", "fta"];
+const _box = { on: false, ready: false, db: null, days: new Map(), syncing: false, prog: "", err: "", last: 0, idx: null };
+try { _box.on = localStorage.getItem(BOX_ON_KEY) === "1"; } catch (e) {}
+function _boxOpen() { return new Promise((res, rej) => { try { const r = indexedDB.open(BOX_DB, 1); r.onupgradeneeded = () => { r.result.createObjectStore("days"); }; r.onsuccess = () => { const db = r.result; db.onclose = () => { if (_box.db === db) _box.db = null; }; res(db); }; r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error("blocked")); } catch (e) { rej(e); } }); }
+async function _boxDb() { if (!_box.db) _box.db = await _boxOpen(); return _box.db; }
+async function _boxLoad() {
+  try { const db = await _boxDb(); await new Promise((res, rej) => { const tx = db.transaction("days", "readonly"), st = tx.objectStore("days"), rq = st.openCursor(); rq.onsuccess = () => { const c = rq.result; if (c) { _box.days.set(c.key, c.value); c.continue(); } }; tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); } catch (e) { _box.err = "could not open the box score database"; console.warn("[box]", e); }
+  _box.ready = true; _box.idx = null;
+}
+async function _boxPutDay(d, rec) { const db = await _boxDb(); await new Promise((res, rej) => { const tx = db.transaction("days", "readwrite"); tx.objectStore("days").put(rec, d); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error("aborted")); }); _box.days.set(d, rec); _box.idx = null; }
+// one day from ESPN. final = every finished game of that day came back in full and no game of that day is still to be played
+async function _boxFetchDay(d) {
+  let sb; try { const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${d.replace(/-/g, "")}`); if (!r.ok) return null; sb = await r.json(); } catch (e) { return null; }
+  const evs = (sb && sb.events) || [], done = evs.filter(ev => ev.status && ev.status.type && ev.status.type.completed).length;
+  if (!evs.length) return { rows: [], final: true, games: 0 };
+  let rows = []; if (done) { try { rows = await _fetchSeasonGameDay(d); } catch (e) { return null; } }
+  const teams = new Set(rows.map(r => r.t)).size;
+  return { rows: rows.map(r => BOX_F.map(f => r[f] == null ? 0 : r[f])), final: done === evs.length && teams >= done * 2, games: done };
+}
+async function boxSync() {
+  if (!_box.on || _box.syncing) return; if (!_box.ready) await _boxLoad();
+  _box.syncing = true; _box.err = "";
+  try {
+    const today = localYMD(new Date()), want = [];
+    for (let t = new Date(SEASON_START_DATE + "T12:00:00"); localYMD(t) <= today; t.setDate(t.getDate() + 1)) { const d = localYMD(t), rec = _box.days.get(d); if (!rec || !rec.final) want.push(d); }
+    let n = 0, bad = 0; const paint = () => { _box.prog = `${n} of ${want.length} days`; const el = document.getElementById("box-status"); if (el) el.textContent = _boxStatusText(); };
+    const work = async () => { while (want.length && _box.on) { const d = want.shift(); const rec = await _boxFetchDay(d); if (rec) { try { await _boxPutDay(d, { rows: rec.rows, final: rec.final && d < today, games: rec.games, at: Date.now() }); } catch (e) { bad++; console.warn("[box] save", d, e); } } else bad++; n++; paint(); } };
+    const total = want.length; want.length && paint(); await Promise.all([work(), work(), work()]);
+    _box.last = Date.now(); if (bad) _box.err = `${bad} day${bad === 1 ? "" : "s"} did not come back from ESPN; they are tried again on the next sync`;
+    if (total) console.info(`[box] synced ${total - bad} of ${total} days`);
+  } catch (e) { _box.err = "sync failed: " + (e && e.message || e); console.warn("[box]", e); }
+  _box.syncing = false; _box.prog = ""; _box.idx = null;
+  try { if (currentTab === "morning" || currentTab === "tipoff") renderMorning(); } catch (e) {}
+}
+function boxToggle() { _box.on = !_box.on; try { localStorage.setItem(BOX_ON_KEY, _box.on ? "1" : "0"); } catch (e) {} if (_box.on) boxSync(); try { renderMorning(); } catch (e) {} }
+async function boxClear() {
+  if (!confirm("Clear the saved box scores?\n\nOnly the box score database is emptied. Bets, picks, the Tracker and backups are not touched. Bumps come back after the next sync.")) return;
+  try { const db = await _boxDb(); await new Promise((res, rej) => { const tx = db.transaction("days", "readwrite"); tx.objectStore("days").clear(); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); } catch (e) { console.warn("[box] clear", e); }
+  _box.days = new Map(); _box.idx = null; _box.on = false; try { localStorage.setItem(BOX_ON_KEY, "0"); } catch (e) {} showToast("Box scores cleared \u00b7 bumps switched off"); try { renderMorning(); } catch (e) {}
+}
+function _boxStatusText() { if (_box.syncing) return "syncing box scores\u2026 " + _box.prog; let g = 0, last = ""; _box.days.forEach((v, d) => { if (v.games) { g += v.games; if (d > last) last = d; } }); return g ? `${g} games saved \u00b7 through ${last.slice(5).replace("-", "/")}${_box.err ? " \u00b7 " + _box.err : ""}` : (_box.err || "no box scores yet"); }
+function boxControlHtml() {
+  const on = _box.on;
+  return `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;padding:8px 12px;border:1px solid ${on ? "#38bdf855" : "#232830"};border-radius:10px;background:${on ? "#38bdf80a" : "transparent"};">
+    <button onclick="boxToggle()" title="Show, on each pick, what the player has done in games where the teammates who are out tonight did not play" style="background:${on ? "#38bdf8" : "transparent"};border:1px solid ${on ? "#38bdf8" : "#3a414b"};color:${on ? "#050507" : "#d4dae3"};border-radius:999px;padding:5px 14px;font-size:12px;font-weight:800;letter-spacing:.5px;cursor:pointer;">OUT BUMPS ${on ? "ON" : "OFF"}</button>
+    <span id="box-status" style="font-size:11px;color:#a8b0bb;flex:1;">${on ? _boxStatusText() : "Off. On = pulls this season's box scores from ESPN into their own database and shows usage / per-36 bumps on a pick when a teammate is out."}</span>
+    ${on ? `<button onclick="boxSync()" style="background:transparent;border:1px solid #3a414b;color:#d4dae3;border-radius:8px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;">SYNC NOW</button>` : ""}
+    ${_box.days.size ? `<button onclick="boxClear()" style="background:transparent;border:1px solid #3a414b;color:#a8b0bb;border-radius:8px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;">CLEAR BOX SCORES</button>` : ""}
+  </div>`;
+}
+// index: every row a player has, and each team-game's totals (for usage)
+function _boxIndex() {
+  if (_box.idx) return _box.idx; const byP = new Map(), tg = new Map();
+  _box.days.forEach((rec, d) => (rec.rows || []).forEach(a => { const r = { d }; BOX_F.forEach((f, i) => { r[f] = a[i]; }); if (!(r.min > 0)) return; r.poss = r.fga + 0.44 * r.fta + r.to;
+    const k = resolveNorm(r.p); (byP.get(k) || byP.set(k, []).get(k)).push(r); const tk = r.t + "|" + d, t = tg.get(tk) || tg.set(tk, { min: 0, poss: 0 }).get(tk); t.min += r.min; t.poss += r.poss; }));
+  byP.forEach(l => l.sort((a, b) => a.d < b.d ? -1 : 1)); return (_box.idx = { byP, tg });
+}
+const _BOX_STAT = { PTS: "pts", REB: "reb", AST: "ast", STL: "stl", BLK: "blk", "3PM": "tpm", TOV: "to" };
+function _boxStatVal(r, stat) { return (_STAT_PARTS[String(stat || "").toUpperCase()] || []).reduce((a, k) => a + (r[_BOX_STAT[k]] || 0), 0); }
+function _boxAgg(games, tg, stats) {
+  const n = games.length; if (!n) return null; let min = 0, poss = 0, den = 0; const sum = {}; stats.forEach(s => { sum[s] = 0; });
+  games.forEach(r => { min += r.min; poss += r.poss; const t = tg.get(r.t + "|" + r.d); if (t && t.min > 0) den += r.min * t.poss / (t.min / 5); stats.forEach(s => { sum[s] += _boxStatVal(r, s); }); });
+  const per36 = {}; stats.forEach(s => { per36[s] = min > 0 ? sum[s] / min * 36 : 0; }); return { n, min: min / n, usg: den > 0 ? 100 * poss / den : null, per36 };
+}
+// What `player` has done without `outNames` (teammates out tonight). Both out together when there are 3+ such games, else each one on his own.
+function boxBump(player, outNames, stat) {
+  if (!_box.on || !_box.days.size) return null; const { byP, tg } = _boxIndex();
+  const mine = byP.get(resolveNorm(player)); if (!mine || !mine.length) return null; const team = mine[mine.length - 1].t, pg = mine.filter(r => r.t === team); if (pg.length < 2) return null;
+  const stats = [...new Set([String(stat || "PTS").toUpperCase(), "PTS", "REB", "AST", "3PM"])].filter(s => _STAT_PARTS[s]);
+  const outs = []; (outNames || []).forEach(nm => { const k = resolveNorm(nm); if (k === resolveNorm(player) || outs.some(o => o.k === k)) return; const l = (byP.get(k) || []).filter(r => r.t === team); if (l.length) outs.push({ k, name: nm, dates: new Set(l.map(r => r.d)), first: l[0].d }); });
+  if (!outs.length) return null;
+  const split = set => { const from = set.reduce((a, o) => o.first > a ? o.first : a, ""), g = pg.filter(r => r.d >= from); const wo = g.filter(r => set.every(o => !o.dates.has(r.d))), wi = g.filter(r => set.every(o => o.dates.has(r.d)));
+    return { names: set.map(o => o.name), without: _boxAgg(wo, tg, stats), with: _boxAgg(wi, tg, stats) }; };
+  let sets = []; if (outs.length > 1) { const all = split(outs); if (all.without && all.without.n >= 3 && all.with) sets = [all]; }
+  if (!sets.length) sets = outs.map(o => split([o])).filter(x => x.without && x.with);
+  return sets.length ? { team, stats, sets, together: outs.length > 1 && sets.length === 1 } : null;
+}
+window._boxMin = {};
+function boxSetMin(player) { const k = resolveNorm(player), a = prompt(`Minutes to project ${player} at tonight?\n(blank = back to his average in those games)`, window._boxMin[k] || ""); if (a == null) return; const n = parseFloat(a); if (n > 0 && n <= 48) window._boxMin[k] = n; else delete window._boxMin[k]; renderMorning(); }
+function _boxOutsFor(r) { try { return _wmTeamContext(r.team, r.player).filter(x => !x.self && /^(O|OUT)$/.test(x.label)).map(x => x.name); } catch (e) { return []; } }
+// the BUMP strip under a pick. r: { player, team, stat, ou, line, expMin }
+function boxBumpRowHtml(r) {
+  try {
+    if (!_box.on || !_box.days.size || !r || !r.player) return ""; const outs = _boxOutsFor(r); if (!outs.length) return "";
+    const b = boxBump(r.player, outs, r.stat); if (!b) return ""; const st = String(r.stat || "").toUpperCase(), line = Number(r.line), k = resolveNorm(r.player), last = nm => String(nm).trim().split(/\s+/).slice(-1)[0];
+    const sg = (v, d) => (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(d == null ? 1 : d), col = v => Math.abs(v) < 0.05 ? "#a8b0bb" : v > 0 ? "#f87171" : "#4ade80";   // red = points to the over, green = to the under
+    const rows = b.sets.map(s => { const wo = s.without, wi = s.with, thin = wo.n < 4, dMin = wo.min - wi.min;
+      const chip = (lab, v, d, hot, title) => `<span title="${title || ""}" style="display:inline-flex;gap:5px;align-items:baseline;border-radius:7px;padding:${hot ? "3px 9px" : "2px 7px"};border:${hot ? "2px" : "1px"} solid ${hot ? col(v) : "#2a303a"};background:${hot ? col(v) + "1f" : "transparent"};font:${hot ? 800 : 700} ${hot ? 13 : 11}px 'JetBrains Mono','Menlo',monospace;"><span style="color:${hot ? "#fff" : "#a8b0bb"};">${lab}</span><span style="color:${col(v)};">${sg(v, d)}</span></span>`;
+      const ttl = s2 => `${wi.per36[s2].toFixed(1)} per 36 with \u2192 ${wo.per36[s2].toFixed(1)} without`;
+      const M = window._boxMin[k] || (r.expMin > 0 ? Number(r.expMin) : wo.min), exp = _STAT_PARTS[st] ? wo.per36[st] * M / 36 : null;
+      const good = exp == null || isNaN(line) ? null : (r.ou === "under" ? exp < line : exp > line), side = r.ou === "under" ? "under" : "over";
+      const verdict = exp == null || isNaN(line) ? "" : `<span onclick="boxSetMin('${String(r.player).replace(/'/g, "\\'")}')" title="Click to change the minutes" style="cursor:pointer;display:inline-flex;gap:6px;align-items:center;border-radius:7px;padding:3px 9px;font-size:12px;font-weight:800;border:1px solid ${good ? "#38bdf8" : "#fb923c"};color:${good ? "#7dd3fc" : "#fdba74"};background:${good ? "#38bdf814" : "#fb923c14"};">${good ? "\u2713 STILL GOOD" : "\u2717 BUMP BEATS IT"} <span style="font-weight:600;color:#e6edf5;">\u2248 ${exp.toFixed(1)} at ${Math.round(M)} min vs ${side} ${line}</span></span>`;
+      return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;${thin ? "opacity:.7;" : ""}">
+        <span style="font-size:12px;color:#e6edf5;font-weight:700;">without ${s.names.map(last).map(_mEsc).join(" + ")}</span>
+        <span title="${wo.n} games without, ${wi.n} with" style="font-size:10px;font-weight:800;color:${thin ? "#fbbf24" : "#a8b0bb"};border:1px solid ${thin ? "#fbbf2466" : "#2a303a"};border-radius:999px;padding:1px 7px;">${wo.n} g${thin ? " \u00b7 thin" : ""}</span>
+        ${_STAT_PARTS[st] ? chip(st + "/36", wo.per36[st] - wi.per36[st], 1, true, ttl(st)) : ""}
+        ${wo.usg != null && wi.usg != null ? chip("USG", wo.usg - wi.usg, 1, false, `${wi.usg.toFixed(1)}% with \u2192 ${wo.usg.toFixed(1)}% without`) : ""}
+        ${chip("MIN", dMin, 1, false, `${wi.min.toFixed(1)} with \u2192 ${wo.min.toFixed(1)} without`)}
+        ${b.stats.filter(s2 => s2 !== st).map(s2 => chip(s2 + "/36", wo.per36[s2] - wi.per36[s2], 1, false, ttl(s2))).join("")}
+        <span style="flex:1;"></span>${verdict}</div>`; }).join("");
+    return `<div style="display:flex;align-items:flex-start;gap:10px;padding:8px 16px;background:#38bdf808;border-top:1px solid #38bdf833;"><span title="From this season's box scores. Usage is the box score estimate. A game counts as 'without' when he has no minutes in it, whatever the reason." style="background:#38bdf822;border:1px solid #38bdf888;color:#7dd3fc;border-radius:6px;padding:2px 8px;font-size:10px;font-weight:800;letter-spacing:.5px;margin-top:2px;">BUMP</span><div style="flex:1;display:flex;flex-direction:column;gap:6px;">${rows}${!b.together && b.sets.length > 1 ? `<span style="font-size:10px;color:#a8b0bb;">Too few games with all of them out together, so each is shown on his own.</span>` : ""}</div></div>`;
+  } catch (e) { console.warn("[box] bump", e); return ""; }
+}
+window.addEventListener("load", () => { setTimeout(() => { if (_box.on) boxSync(); }, 6000); setInterval(() => { if (_box.on && Date.now() - _box.last > 2 * 3600e3) boxSync(); }, 10 * 60e3); });
 function _mPickCardsHtml(list, cleared) {
   const esc = _mEsc, fo = _mFmtOdds;
   const logo = t => t && typeof teamLogoUrl === "function" ? `<img src="${teamLogoUrl(t)}" alt="" style="width:26px;height:26px;object-fit:contain;" onerror="this.remove()"/>` : "";
@@ -27958,7 +28068,7 @@ function _mPickCardsHtml(list, cleared) {
       <div style="display:flex;align-items:center;gap:8px;padding:9px 16px;border-bottom:1px solid #1a1d22;font-size:14px;">${game}<span style="flex:1;"></span><span style="font-size:12px;color:#a8b0bb;font-family:'JetBrains Mono',monospace;">${esc(timeOf(r))}</span><span style="font-size:11px;color:#7dd3fc;font-weight:800;">${r.sourcesAgreed ? r.sourcesAgreed.length + "/" + r.requiredQual : ""}</span></div>
       <div style="display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid #1a1d22;"><div style="flex:1;font-size:20px;font-weight:800;color:${r.ou === "over" ? "#4ade80" : "#f87171"};">${_mB2bUnderPill(r)}${side} ${r.line} <span style="color:#a8b0bb;font-weight:600;font-size:16px;">\u00b7 ${esc(String(stat(r)))}</span>${r.altLine ? ` <span style="font-size:10px;font-weight:800;color:#f472b6;border:1px solid #f472b666;border-radius:4px;padding:0 4px;vertical-align:middle;">ALT</span>` : ""}</div>${bookLogo(r.book)}<span style="font-size:20px;font-weight:800;color:#7dd3fc;font-family:'JetBrains Mono',monospace;">${fo(r.odds)}</span>${action}${remove}</div>
       <div style="display:flex;align-items:center;gap:10px;padding:8px 16px;font-size:11px;color:#a8b0bb;flex-wrap:wrap;"><span style="color:#7dd3fc;font-weight:800;letter-spacing:.5px;">${MORNING_PROFILE === "tipoff" ? "TIP OFF" : "MORNING"}</span><span>play to <b style="color:#fff;">${morningPlayTo(r) || "\u2014"}</b></span><span>fair <b style="color:#fff;">${fo(r.fairOdds)}</b></span>${r.minEv != null ? `<span>worst <b style="color:${r.minEv >= 0 ? "#4ade80" : "#f87171"};">${r.minEv >= 0 ? "+" : ""}${Number(r.minEv).toFixed(1)}%</b></span>` : ""}<span style="flex:1;"></span><span style="display:inline-flex;gap:4px;flex-wrap:wrap;">${_mSrcPills(r.sourceProjs, r.sourceEvs, r.missingSrc, r.missingProj)}</span></div><div style="display:flex;align-items:center;gap:8px;padding:6px 16px 8px;flex-wrap:wrap;"><span style="font-size:9px;font-weight:800;letter-spacing:.6px;color:#8b93a0;">BOOKS</span>${_mBooksCell(r)}</div>
-      ${noteRow}${blockRow}</div>`;
+      ${boxBumpRowHtml(r)}${noteRow}${blockRow}</div>`;
   }).join("");
   return `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(560px,1fr));gap:12px;">${cards}</div>`;
 }
@@ -28371,7 +28481,7 @@ function renderMorning() {
 
   // View switcher
   const counts = Object.fromEntries(MORNING_SRC_KEYS.map(k => [k, (morningPs[k] || []).filter(p => statOk(p.stat)).length]));
-  const viewBar = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+  const viewBar = `${boxControlHtml()}<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
     ${btn(`ENSEMBLE (${cleared.filter(r => statOk(r.stat)).length})`, "morningSetView('ensemble')", morningView === "ensemble", "#c4b5fd")}
     ${MORNING_PROFILE === "tipoff" ? btn(`PROPBUILDER (${(pbOnly || []).filter(r => statOk(r.stat)).length})`, "morningSetView('pb')", morningView === "pb", "#38bdf8") : ""}
     ${btn(`NEAR MISSES (${misses.filter(r => statOk(r.stat)).length})`, "morningSetView('misses')", morningView === "misses", "#fbbf24")}
