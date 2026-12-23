@@ -27747,19 +27747,57 @@ function parsePropShopCsv(text) {
   });
   return { byStat: out, rows: rows.length, skipped: [...skipped].filter(Boolean) };
 }
+// Which of this tab's sources a file belongs to, from its NAME (the PropShop extension names sim exports "RGSIM-NBA 2.31pm.csv",
+// "STOKSIM-NBA ...", "SABERSIM-NBA ...", "TABSSIM-NBA ...", "RWSIM-NBA ..."). null = the name does not say.
+function _mSrcFromFileName(name) {
+  const base = String(name || "").split(/[\\/]/).pop().replace(/\.csv$/i, "").toUpperCase();
+  const tag = ((base.match(/^([A-Z0-9]+?)(?:PS)?(?:SIM)?[-_ ]/) || base.match(/^([A-Z0-9]+?)(?:PS)?(?:SIM)?$/) || [])[1] || "").replace(/SIM$/, "");
+  if (!tag) return null;
+  const ALIAS = { RG: "roto", ROTOGRINDERS: "roto", ROTO: "roto", GRINDERS: "roto", RW: "rotowire", ROTOWIRE: "rotowire", STOKASTIC: "stok", STOK: "stok", SABER: "saber", SABERSIM: "saber", TABS: "tabs" };
+  const up = x => String(x || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const has = k => MORNING_SRC_KEYS.includes(k);
+  if (ALIAS[tag]) return has(ALIAS[tag]) ? ALIAS[tag] : "!" + tag;   // "!TABS" = a known source this tab does not use
+  let hit = MORNING_SOURCES.find(x => up(x.key) === tag || up(x.label) === tag); if (hit) return hit.key;
+  hit = MORNING_SOURCES.slice().sort((a, b) => up(b.label).length - up(a.label).length).find(x => tag.startsWith(up(x.label)) || tag.startsWith(up(x.key)));   // SABERV2 -> SABER
+  if (hit) return hit.key;
+  const al = Object.keys(ALIAS).sort((a, b) => b.length - a.length).find(a => tag.startsWith(a)); return al ? (has(ALIAS[al]) ? ALIAS[al] : "!" + al) : null;
+}
+// UPLOAD ALL: any number of PropShop CSVs at once (button or drag-and-drop). Each file goes to the source its name says; a file whose name
+// does not say is asked about once. Loaded one after another, exactly like pressing each source's own button, with a line per file at the end.
+let _mBulkBusy = false;
+async function morningImportCsvAll(fileList) {
+  const files = [...(fileList || [])].filter(f => f && /\.csv$/i.test(f.name || "") || (f && /csv|text/.test(f.type || ""))); if (!files.length) { showToast("No CSV files in that"); return; }
+  if (_mBulkBusy) { showToast("Still loading the last batch"); return; }
+  _mBulkBusy = true; const lines = []; const used = {};
+  try {
+    for (const f of files) {
+      let src = _mSrcFromFileName(f.name);
+      if (src && src[0] === "!") { lines.push(`\u2717 ${f.name} \u2014 skipped: ${src.slice(1)} is not a source on ${MORNING_PROFILE === "tipoff" ? "Tip Off" : "Morning"}`); continue; }
+      if (!src) { const opts = MORNING_SRC_KEYS.map((k, i) => `${i + 1} = ${_mSrc(k).label}`).join("   "); const a = prompt(`Which source is "${f.name}"?\n\n${opts}\n\n(Cancel = skip this file)`, ""); const i = parseInt(a, 10); src = a != null && i >= 1 && i <= MORNING_SRC_KEYS.length ? MORNING_SRC_KEYS[i - 1] : (a != null ? MORNING_SRC_KEYS.find(k => _mSrc(k).label.toUpperCase() === String(a).trim().toUpperCase()) : null); if (!src) { lines.push(`\u2717 ${f.name} \u2014 skipped (source not known)`); continue; } }
+      let msg = ""; try { msg = await _mImportCsvFile(src, f, true); } catch (e) { msg = null; console.warn("[upload all]", f.name, e); }
+      used[src] = (used[src] || 0) + 1;
+      lines.push(msg ? `\u2713 ${f.name} \u2192 ${msg}` : `\u2717 ${f.name} \u2192 ${_mSrc(src).label}: not loaded (not a PropShop sim export, or cancelled)`);
+    }
+  } finally { _mBulkBusy = false; }
+  window._mBulkInfo = lines; const miss = MORNING_SRC_KEYS.filter(k => !used[k]).map(k => _mSrc(k).label);
+  showToast(`${lines.filter(l => l[0] === "\u2713").length} of ${files.length} file${files.length === 1 ? "" : "s"} loaded${miss.length ? " \u00b7 no file for " + miss.join(", ") : ""}`);
+  renderMorning();
+}
 function morningImportCsv(src, input) {
   const f = input.files && input.files[0]; if (!f) return;
+  const pr = _mImportCsvFile(src, f); input.value = ""; return pr;
+}
+function _mImportCsvFile(src, f, bulk) {
   _mTipoffRwRefresh();
-  f.text().then(text => {
-    input.value = "";
+  return f.text().then(text => {
     const info = document.getElementById("morning-import-info");
     const res = parsePropShopCsv(text);
-    if (!res) { showToast("That doesn't look like a PropShop CSV export"); if (info) info.textContent = "Not a PropShop CSV (needs Player / Market / O/U / Line / Odds / ROI (%) columns)."; return; }
-    const stats = Object.keys(res.byStat); if (!stats.length) { showToast("No supported markets in that file"); return; }
+    if (!res) { if (!bulk) showToast("That doesn't look like a PropShop CSV export"); if (info) info.textContent = "Not a PropShop CSV (needs Player / Market / O/U / Line / Odds / ROI (%) columns)."; return null; }
+    const stats = Object.keys(res.byStat); if (!stats.length) { if (!bulk) showToast("No supported markets in that file"); return null; }
     const hh = _mHash(text), dupe = Object.keys(morningPasteHash).find(k => k.endsWith("|CSV") && morningPasteHash[k].h === hh && !k.startsWith(src + "|"));
-    if (dupe && !confirm(`This is the exact same file you loaded for ${_mSrc(dupe.split("|")[0]).label}. Load it for ${_mSrc(src).label} anyway?`)) return;
+    if (dupe && !confirm(`This is the exact same file you loaded for ${_mSrc(dupe.split("|")[0]).label}. Load it for ${_mSrc(src).label} anyway?`)) return null;
     const today = localYMD(new Date()), dates = [...new Set(stats.flatMap(st => res.byStat[st].map(x => x.gameDateIso)))];
-    if (dates.length && !dates.includes(today) && !confirm(`This file is for ${dates.join(", ")}, not today (${today}). Load it anyway?`)) return;
+    if (dates.length && !dates.includes(today) && !confirm(`This file is for ${dates.join(", ")}, not today (${today}). Load it anyway?`)) return null;
     let n = 0, nx = 0; const per = [];
     stats.forEach(stat => {
       const list = res.byStat[stat].map(r => ({ _rid: Date.now() + Math.floor(Math.random() * 1e6), stat, ...r, team: _mTeamFor(r.player) || normTeamAbbr(r.team) || r.team }));
@@ -27782,6 +27820,7 @@ function morningImportCsv(src, input) {
     { const inf = document.getElementById("morning-import-info"); if (inf) inf.textContent = msg + (logged ? ` · ${logged} logged` : ""); }
     if (logged) morningResolveUnbooked().then(() => morningCheckRange(true, window._mNewIds)).catch(() => {});
     try { _mTipoffAutoSendSoon(); } catch (e) {}
+    return msg + (logged ? ` \u00b7 ${logged} logged` : "");
   });
 }
 // ── LIVE PASTE CHECK ───────────────────────────────────────────────────────
@@ -28271,8 +28310,16 @@ function renderMorning() {
       <button onclick="morningImport()" style="background:#7c3aed;border:none;color:#fff;border-radius:6px;padding:7px 16px;font-size:12px;font-weight:800;cursor:pointer;font-family:'Plus Jakarta Sans',sans-serif;">IMPORT</button>
       <span id="morning-import-info" style="font-size:11px;color:#a8b0bb;"></span>
     </div>
+    <label id="morning-bulk-drop" ondragover="event.preventDefault();this.style.borderColor='#a78bfa';this.style.background='#a78bfa1f';" ondragleave="this.style.borderColor='#a78bfa77';this.style.background='#a78bfa0d';" ondrop="event.preventDefault();this.style.borderColor='#a78bfa77';this.style.background='#a78bfa0d';morningImportCsvAll(event.dataTransfer.files);" style="display:flex;align-items:center;gap:14px;margin-top:10px;padding:14px 16px;border:2px dashed #a78bfa77;border-radius:12px;background:#a78bfa0d;cursor:pointer;transition:border-color .12s,background .12s;">
+      <span style="font-size:26px;line-height:1;">\u21e7</span>
+      <span style="flex:1;min-width:0;"><span style="display:block;font-size:15px;font-weight:800;color:#fff;">Upload all CSVs at once</span>
+        <span style="display:block;font-size:11px;color:#a8b0bb;margin-top:2px;">Drop every PropShop sim export here (or click to pick them all). Each file goes to its source by its name: ${MORNING_SRC_KEYS.map(k => `<b style="color:${_mSrc(k).color};">${_mSrc(k).label}SIM</b>`).join(" \u00b7 ")}</span></span>
+      <span style="display:flex;gap:6px;flex-wrap:wrap;">${MORNING_SRC_KEYS.map(k => { const n = (morningPs[k] || []).length; return `<span title="${n ? n + " props loaded" : "nothing loaded yet"}" style="font:800 11px 'JetBrains Mono','Menlo',monospace;border-radius:999px;padding:3px 10px;border:1px solid ${n ? _mSrc(k).color : "#3a414b"};color:${n ? _mSrc(k).color : "#6b7380"};background:${n ? _mSrc(k).color + "1f" : "transparent"};">${n ? "\u2713 " : ""}${_mSrc(k).label}${n ? " " + n : ""}</span>`; }).join("")}</span>
+      <input type="file" accept=".csv,text/csv" multiple hidden onchange="morningImportCsvAll(this.files); this.value = '';">
+    </label>
+    ${(window._mBulkInfo || []).length ? `<div style="margin-top:6px;font-family:'JetBrains Mono','Menlo',monospace;font-size:11px;line-height:1.55;">${window._mBulkInfo.map(t => `<div style="color:${t[0] === "\u2713" ? "#86efac" : "#fca5a5"};">${escapeHtmlBasic(t)}</div>`).join("")}</div>` : ""}
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;">
-      <span style="font-size:11px;color:#a8b0bb;font-weight:700;">OR UPLOAD THE PROPSHOP CSV (all markets at once):</span>
+      <span style="font-size:11px;color:#a8b0bb;font-weight:700;">OR ONE SOURCE AT A TIME:</span>
       ${MORNING_SRC_KEYS.map(k => `<label style="cursor:pointer;border:1px solid ${_mSrc(k).color};color:${_mSrc(k).color};border-radius:6px;padding:5px 10px;font-size:11px;font-weight:800;font-family:'Plus Jakarta Sans',sans-serif;">⇧ ${_mSrc(k).label} CSV<input type="file" accept=".csv,text/csv" hidden onchange="morningImportCsv('${k}', this)"></label>`).join("")}
     </div>
     <textarea id="morning-paste" oninput="morningPasteLiveSoon()" placeholder="Paste the PropShop board here…" spellcheck="false" style="width:100%;min-height:70px;margin-top:8px;background:#050507;border:1px solid #1a1d22;border-radius:6px;padding:8px 10px;color:#e2e8f0;font-family:'JetBrains Mono','Menlo',monospace;font-size:11px;outline:none;resize:vertical;box-sizing:border-box;"></textarea>
