@@ -96,3 +96,9 @@ STORAGE BUTTON
   (after a confirm) posts to the channel, split into several messages if long.
 * Cards: big slates split into several pictures (8 tiles each, 6 on Nick's), bigger text; Discord
   sends all pages in one post.
+* Main book rule: an exchange needs $500+ at/better than play-to (counting everything behind the top
+  price) to be the main book (card headline, the price Sent tracks, first book in the copy). Thinner
+  exchanges still show with the other books. A pick whose only books at play-to are thin exchanges
+  doesn't make the card or the copy.
+* Cards grouped by game (game bar with matchup, time, prop count); every book shown, no "+N more".
+* Partners copy: no emojis, every book listed.
