@@ -102,3 +102,4 @@ STORAGE BUTTON
   doesn't make the card or the copy.
 * Cards grouped by game (game bar with matchup, time, prop count); every book shown, no "+N more".
 * Partners copy: no emojis, every book listed.
+* Sent tab → 📤 Post recap: pick Partners Discord, Nick Discord and/or Telegram (the ones set up are ticked).
