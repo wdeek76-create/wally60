@@ -85,3 +85,14 @@ PROPSHOP CSV IMPORT
 
 STORAGE BUTTON
 - "Storage" in the top bar opens the storage panel (usage, what's in the database, backup/restore).
+
+--- Dec 24 update ---
+* Import CSV(s): pick several PropShop CSV exports at once (paste modal → 📄 Import CSV(s), or the
+  "Paste to which source?" box on Ensemble). Each file goes to the source its filename names
+  (FTN/FTNSIM, Rotowire/RW, Stok/Stokastic, 4for4, FP, Dimers); anything it can't tell asks with a dropdown.
+* Send to Partners copy: cleaner Telegram format — bold player + line, one books line (top 4) with
+  depth, alts on one line. Clipboard carries bold (HTML) and **markers**.
+* ✈️ Telegram (next to Send to Partners): bot token + channel. When set, Send to Partners copies AND
+  (after a confirm) posts to the channel, split into several messages if long.
+* Cards: big slates split into several pictures (8 tiles each, 6 on Nick's), bigger text; Discord
+  sends all pages in one post.

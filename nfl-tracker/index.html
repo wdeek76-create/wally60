@@ -524,6 +524,7 @@ select.sel:focus { border-color: var(--teal); }
     <button class="btn ghost" id="ensNewOnlyBtn" onclick="toggleNewOnly()" style="display:none;color:var(--blue);border-color:rgba(96,165,250,0.35)" title="Show/copy/card only picks that first qualified in the last 8h — for sending just what you just parsed without resending the whole tab">New: off</button>
     <button class="btn ghost" id="manualAddBtn" onclick="openManualAddModal()" style="display:none;color:var(--teal);border-color:rgba(45,212,191,0.35)" title="Manually add a pick straight into Ensemble — for when a pick needs to be back in without waiting on the source parsers">+ Add Pick</button>
     <button class="btn ghost" id="copyPartnersBtn" onclick="copyEnsemble('partners')" style="display:none">⧉ Send to Partners</button>
+    <button class="btn ghost" id="tgSetupBtn" onclick="setTelegram()" style="display:none" title="Telegram channel for Send to Partners: when set, the button copies AND posts to the channel">✈️ Telegram</button>
     <button class="btn ghost" id="copyNickBtn" onclick="copyEnsemble('nick')" style="display:none">⧉ Send to Nick</button>
     <button class="btn ghost" id="copyConsensusBtn" onclick="copyEnsemble('consensus')" style="display:none;color:var(--purple)">⧉ Full Consensus</button>
     <button class="btn ghost" id="discordCardBtn" onclick="makeDiscordCard('partners')" style="display:none">🖼 Discord Card</button>
@@ -595,8 +596,8 @@ select.sel:focus { border-color: var(--teal); }
     <div class="modal-actions">
       <button class="btn ghost" onclick="closePasteModal()">Done</button>
       <button class="btn ghost" id="skipMarketBtn" onclick="skipMarket()" title="Mark this market done without importing (nothing at 5%+) and move to the next">Skip market ▸</button>
-      <button class="btn ghost" onclick="const f=document.getElementById('csvFile');f.value='';f.click()" title="PropShop → export CSV for this source: every market in one file">📄 Import CSV</button>
-      <input type="file" id="csvFile" accept=".csv,text/csv" style="display:none" onchange="importCsvFile(this.files[0])">
+      <button class="btn ghost" onclick="const f=document.getElementById('csvFile');f.value='';f.click()" title="PropShop → export CSV. Pick one or several files (RW, Stok, FTN, 4for4…) — each goes to the source its filename says">📄 Import CSV(s)</button>
+      <input type="file" id="csvFile" accept=".csv,text/csv" multiple style="display:none" onchange="importCsvFiles(this.files)">
       <button class="btn primary" onclick="parsePaste()">Import</button>
     </div>
   </div>
@@ -1872,6 +1873,7 @@ function _pickPasteSource() {
     <div style="font-weight:700;margin-bottom:4px">Paste to which source?</div>
     <div style="font-size:12px;color:var(--text2);margin-bottom:12px">Ensemble picks build themselves from the sources — paste the PropShop board into the source it's for.</div>
     <div>${PROPSHOP_SOURCES.map(btn).join('')}</div>
+    <div style="margin:8px 0 4px"><button class="btn primary" style="margin:4px" onclick="document.getElementById('pickSrcOv').remove();const f=document.getElementById('csvFile');f.value='';f.click()">📄 Import PropShop CSVs (all sources at once)</button></div>
     <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border,#333)">${SOURCES.filter(x => !PROPSHOP_SOURCES.includes(x)).map(btn).join('')}</div>
   </div>`;
   document.body.appendChild(ov);
@@ -3294,6 +3296,63 @@ function importCsvFile(file) {
     .catch(e => { const info = document.getElementById('parseInfo'); info.textContent = "Couldn't read that file: " + e.message; info.className = 'parse-info err'; });
 }
 
+// Several PropShop CSVs at once: the columns are the same for every source, so the source comes from the
+// filename (FTNSIM-NFL_12.30pm.csv → FTN, RotowirePS… → Rotowire, Stok…, 4for4…). Any file it can't
+// tell gets a dropdown. Each file imports exactly as a single-file import into its own source.
+function _csvSourceFromName(name) {
+  const n = String(name || '').toLowerCase().replace(/\.csv$/, '');
+  if (/4\s*for\s*4|four\s*for\s*four|(^|[^a-z])4f4/.test(n)) return '4for4';
+  if (/rotowire|(^|[^a-z])rw([^a-z]|ps|$)/.test(n)) return 'rotowire';
+  if (/stok|stokastic/.test(n)) return 'stok';
+  if (/ftn/.test(n)) return 'ftn';
+  if (/fantasy\s*_?points|(^|[^a-z])fp([^a-z]|$)/.test(n)) return 'fantasy_points';
+  if (/dimers/.test(n)) return 'dimers';
+  return null;
+}
+async function importCsvFiles(fileList) {
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  if (files.length === 1 && PROPSHOP_SOURCES.includes(currentSource) && !_csvSourceFromName(files[0].name)) return importCsvFile(files[0]); // old behavior
+  let items;
+  try { items = await Promise.all(files.map(async f => ({ name: f.name, text: await f.text(), src: _csvSourceFromName(f.name) }))); }
+  catch (e) { alert("Couldn't read a file: " + e.message); return; }
+  items = items.filter(it => _isPropShopCsv(it.text) || (alert(it.name + " isn't a PropShop CSV export — skipped."), false));
+  if (!items.length) return;
+  if (items.every(it => it.src)) return _runCsvBatch(items);
+  // Ask only about the files the name didn't give away
+  const old = document.getElementById('csvSrcOv'); if (old) old.remove();
+  const ov = document.createElement('div'); ov.id = 'csvSrcOv';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px';
+  const opt = sel => PROPSHOP_SOURCES.map(k => `<option value="${k}"${k === sel ? ' selected' : ''}>${escHtml(SOURCE_LABELS[k] || k)}</option>`).join('');
+  ov.innerHTML = `<div style="background:var(--bg2,#1c1c1c);border:1px solid var(--border,#333);border-radius:10px;padding:18px;max-width:560px;width:100%">
+    <div style="font-weight:700;margin-bottom:10px">Which source is each file?</div>
+    ${items.map((it, i) => `<div style="display:flex;gap:8px;align-items:center;margin:6px 0;font-size:13px"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(it.name)}</span>
+      <select id="csvSrc${i}" class="mini-in"><option value=""${it.src ? '' : ' selected'}>— skip —</option>${opt(it.src)}</select></div>`).join('')}
+    <div style="text-align:right;margin-top:12px"><button class="btn ghost" onclick="document.getElementById('csvSrcOv').remove()">Cancel</button>
+      <button class="btn primary" id="csvSrcGo">Import</button></div></div>`;
+  document.body.appendChild(ov);
+  document.getElementById('csvSrcGo').onclick = () => {
+    items.forEach((it, i) => { it.src = document.getElementById('csvSrc' + i).value || null; });
+    ov.remove(); _runCsvBatch(items.filter(it => it.src));
+  };
+}
+async function _runCsvBatch(items) {
+  if (!items.length) return;
+  const orig = currentSource, lines = [];
+  const pm = document.getElementById('pasteModal');
+  if (!pm || !pm.classList.contains('open')) { setSource(items[0].src); openPasteModal(); }
+  for (const it of items) {
+    currentSource = it.src; syncPropsAlias();
+    document.getElementById('pasteArea').value = it.text;
+    try { await parsePaste(); } catch (e) { console.error('[csv batch]', it.name, e); }
+    lines.push(`${SOURCE_LABELS[it.src] || it.src}: ${document.getElementById('parseInfo').textContent}`);
+    document.getElementById('pasteArea').value = '';
+  }
+  setSource(orig);
+  const info = document.getElementById('parseInfo');
+  if (info) { info.innerHTML = lines.map(escHtml).join('<br>'); info.className = 'parse-info ok'; }
+}
+
 async function parsePaste() {
   const raw = document.getElementById('pasteArea').value;
   const minEdge = parseFloat(document.getElementById('minEdge').value) || 5;
@@ -4309,6 +4368,7 @@ function renderSourceBar() {
   if (mab) mab.style.display = isEns ? '' : 'none';
   if (cp) cp.style.display = isEns ? 'none' : '';
   if (cpp) cpp.style.display = isEns ? '' : 'none';
+  const tgb = document.getElementById('tgSetupBtn'); if (tgb) { tgb.style.display = isEns ? '' : 'none'; tgb.textContent = _tgConf() ? '✈️ Telegram: on' : '✈️ Telegram'; tgb.style.color = _tgConf() ? 'var(--teal)' : ''; }
   if (cpn) cpn.style.display = isEns ? '' : 'none';
   if (dcb) dcb.style.display = isEns ? '' : 'none'; ['discordSendBtn', 'nickSendBtn'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = isEns ? '' : 'none'; }); { const nkb = document.getElementById('nickCardBtn'); if (nkb) nkb.style.display = isEns ? '' : 'none'; }
   const all = [...SOURCES, 'ensemble'];
@@ -5604,8 +5664,8 @@ async function copyEnsemble(mode) {
     const dp = byDate[dateKey];
     if (mode === 'partners') {
       // Clean partner header: "NFL Model - Week 12" once; the date only when the card spans several days
-      if (di === 0) { const wk = (weekRange(isoWeek(dateKey)).label || '').split(' (')[0]; out.push('NFL Model' + (wk && /^Week/.test(wk) ? ' - ' + wk : '') + ' (' + copyPlays.length + ')'); out.push(''); }
-      if (Object.keys(byDate).length > 1) { out.push(fmtDate(dateKey) + ' (' + dp.length + ')'); out.push(''); }
+      if (di === 0) { const wk = (weekRange(isoWeek(dateKey)).label || '').split(' (')[0]; out.push('📊 **NFL Model' + (wk && /^Week/.test(wk) ? ' · ' + wk : '') + '** — ' + copyPlays.length + ' plays'); out.push(''); }
+      if (Object.keys(byDate).length > 1) { const dw = new Date(dateKey + 'T12:00:00'); out.push('📅 **' + (isNaN(dw) ? '' : ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][dw.getDay()] + ' ') + fmtDate(dateKey) + '** (' + dp.length + ')'); out.push(''); }
     } else {
       out.push((isCons ? 'NFL Full Consensus' : 'NFL Ensemble') + (isCons ? '' : _tierLabel()) + (_noYards ? ' (no yardage)' : '') + ' - ' + fmtDate(dateKey) + ' (' + dp.length + ')');
       out.push('');
@@ -5614,6 +5674,17 @@ async function copyEnsemble(mode) {
     dp.forEach(p => { const g = p.game || 'Unknown'; (byGame[g] = byGame[g] || []).push(p); });
     Object.keys(byGame).sort((a,b) => parseTime(byGame[a][0].gameTime) - parseTime(byGame[b][0].gameTime)).forEach(g => {
       const gp = byGame[g];
+      if (mode === 'partners') {
+        // Telegram-friendly: bold game header, each pick = bold headline + one books line, a blank line between
+        out.push('🏈 **' + g + '**' + (gp[0].gameTime ? ' · ' + gp[0].gameTime : ''));
+        const mo = k => { const i = PROPSHOP_MARKET_ORDER.indexOf(k); return i < 0 ? 99 : i; };
+        gp.slice().sort((a, b) => mo(a.market) - mo(b.market) || (b.ev || 0) - (a.ev || 0)).forEach((p, i) => {
+          if (i) out.push('');
+          out.push(..._partnersPickLines(p, oddsByGame[p.game || ''], _ooPlayTo(p) || _ensemblePlayTo(p), (MARKET_MAP[p.market] || { label: p.market }).label));
+        });
+        out.push(''); out.push('');
+        return;
+      }
       out.push(g + (gp[0].gameTime ? '  ' + gp[0].gameTime : '') + ':');
       // Sub-group by market, in PropShop's market order
       const byMkt = {};
@@ -5668,7 +5739,8 @@ async function copyEnsemble(mode) {
   const text = out.join('\n');
   const btnId = mode === 'partners' ? 'copyPartnersBtn' : (isCons ? 'copyConsensusBtn' : 'copyNickBtn');
   const showOk = () => { const b = document.getElementById(btnId); if (b) { const o = b.textContent; b.textContent = 'Copied!'; b.style.color = 'var(--teal)'; setTimeout(() => { b.textContent = o; b.style.color = ''; }, 1500); } };
-  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(showOk).catch(() => fallbackCopy(text, showOk));
+  if (mode === 'partners') { const clean = text.replace(/\n{4,}/g, '\n\n\n'); _copyRich(clean, showOk); if (_tgConf()) setTimeout(() => postTelegram(clean, copyPlays.length), 30); }
+  else if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(showOk).catch(() => fallbackCopy(text, showOk));
   else fallbackCopy(text, showOk);
   // A book-chunk (possibly including FanDuel) may have failed to fetch even after the retry
   // in ooFetchFixtureOdds — the copy above still goes through, but flag it so a missing line
@@ -5677,6 +5749,54 @@ async function copyEnsemble(mode) {
     console.warn('[copy] some book odds failed to load, lines may be incomplete:', window._ooFetchErrs);
     setTimeout(() => alert('Copied, but odds for some games/books failed to load (see console) — a few lines like FanDuel may be missing. Safe to try again.'), 50);
   }
+}
+
+// ===== TELEGRAM CHANNEL (Send to Partners) =====
+// A Telegram bot posts the Partners copy to your channel. Setup: @BotFather → /newbot → copy the token;
+// add the bot to the channel as an admin (Post messages); channel id = @channelname (public) or the
+// -100… number (private). Saved in this browser only, like the Discord webhooks.
+const TG_TOKEN_KEY = 'nfl_tg_token', TG_CHAT_KEY = 'nfl_tg_chat';
+const _tgConf = () => { const t = _dsGet(TG_TOKEN_KEY), c = _dsGet(TG_CHAT_KEY); return t && c ? { token: t, chat: c } : null; };
+function setTelegram() {
+  const cur = _tgConf();
+  const t = prompt('Telegram bot token (from @BotFather → /newbot, looks like 123456789:AAH…).\nThe bot must be an admin of the channel with "Post messages".\nLeave empty to turn Telegram off.', cur ? cur.token : '');
+  if (t === null) return;
+  if (!t.trim()) { _dsDel(TG_TOKEN_KEY); _dsDel(TG_CHAT_KEY); renderSourceBar(); alert('Telegram off — Send to Partners only copies.'); return; }
+  if (!/^\d{5,}:[\w-]{20,}$/.test(t.trim())) { alert("That doesn't look like a bot token (123456789:AAH…)."); return; }
+  const c = prompt('Channel: @channelname for a public channel, or the -100… id for a private one.', cur ? cur.chat : '');
+  if (c === null || !c.trim()) return;
+  const chat = c.trim();
+  if (!/^@\w{4,}$|^-?\d{5,}$/.test(chat)) { alert('Use @channelname or the numeric id (e.g. -1001234567890).'); return; }
+  _dsSet(TG_TOKEN_KEY, t.trim()); _dsSet(TG_CHAT_KEY, chat);
+  renderSourceBar();
+  if (confirm('Saved. Send a test message to ' + chat + '?')) _tgSend('✅ NFL tracker connected').then(() => alert('Test sent — check the channel.')).catch(e => alert('Telegram said: ' + e.message));
+}
+// **bold** -> <b>, everything else escaped (Telegram HTML mode)
+const _tgHtml = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+async function _tgSend(text) {
+  const c = _tgConf(); if (!c) throw new Error('Telegram not set up');
+  const r = await fetch(`https://api.telegram.org/bot${c.token}/sendMessage`, { method: 'POST',
+    body: new URLSearchParams({ chat_id: c.chat, text: _tgHtml(text), parse_mode: 'HTML', disable_web_page_preview: 'true' }) });
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok || !j || !j.ok) throw new Error((j && j.description) || ('HTTP ' + r.status));
+  return j;
+}
+// Telegram caps a message at 4096 characters: split on blank lines (between games/picks), never mid-pick
+function _tgChunks(text, max = 3800) {
+  const parts = text.split(/\n\n/), out = []; let cur = '';
+  parts.forEach(pt => { if (cur && (cur.length + 2 + pt.length) > max) { out.push(cur); cur = pt; } else cur = cur ? cur + '\n\n' + pt : pt; });
+  if (cur) out.push(cur);
+  return out;
+}
+async function postTelegram(text, n) {
+  const c = _tgConf(); if (!c) return;
+  if (!confirm(`Copied. Also post ${n} play${n === 1 ? '' : 's'} to Telegram (${c.chat})?`)) return;
+  const b = document.getElementById('copyPartnersBtn'); const o = b ? b.textContent : '';
+  try {
+    const chunks = _tgChunks(text);
+    for (let i = 0; i < chunks.length; i++) { if (b) b.textContent = `Posting ${i + 1}/${chunks.length}…`; await _tgSend(chunks[i]); }
+    if (b) { b.textContent = '✓ Posted'; setTimeout(() => { b.textContent = o; }, 1800); }
+  } catch (e) { if (b) b.textContent = o; alert('Telegram post failed: ' + e.message + '\n(The copy is still on your clipboard.) Check the bot token / channel with the ✈️ Telegram button.'); }
 }
 
 // ===== DISCORD WEBHOOK + SENT TRACKER =====
@@ -5748,7 +5868,8 @@ async function _discordPost(blob, fname, content, kind = 'partners') {
     content: [role ? `<@&${role}>` : '', content || ''].filter(Boolean).join(' '),
     allowed_mentions: { parse: [], roles: role ? [role] : [] }, // ping only this role, never @everyone
   }));
-  fd.append('files[0]', blob, fname);
+  // one picture, or several pages of a big slate (Discord takes up to 10 files in one post)
+  (Array.isArray(blob) ? blob : [{ blob, fname }]).slice(0, 10).forEach((x, i) => fd.append(`files[${i}]`, x.blob, x.fname));
   // Discord delivers the post but doesn't let a web page READ its reply (no CORS header), so a normal
   // fetch threw after the picture was already in the channel — and the picks never got logged to
   // Sent. "no-cors" sends the same request without trying to read the reply. Only a real network
@@ -6585,27 +6706,27 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
           const depthOf = o => _ooIsExch(o.sportsbook) ? ooDepthLevels(o, pt?.odds).reduce((a, l) => a + l.size, 0) : 0;
           const topSrc = srcs.slice().sort((a, b) => _evOf(b) - _evOf(a))[0];
           const head = `<div style="display:flex;align-items:center;gap:14px;padding:16px 20px;border-bottom:1px solid #1e293b">
-              ${headUri ? `<img src="${headUri}" style="width:58px;height:58px;border-radius:50%;object-fit:cover;background:#111827;border:2px solid #334155">` : `<div style="width:58px;height:58px;border-radius:50%;background:#111827;border:2px solid #334155"></div>`}
-              <div style="font:800 26px 'Plus Jakarta Sans';color:#fff;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(p.player)}${p.team ? ` <span style="font:700 15px 'Plus Jakarta Sans';color:#94a3b8">${escHtml(p.team)}</span>` : ''}</div>
-              ${forNick && topSrc ? `<span style="padding:6px 12px;border-radius:10px;border:1px solid ${srcCol[topSrc.src] || '#64748b'}88;background:${srcCol[topSrc.src] || '#64748b'}22;color:${srcCol[topSrc.src] || '#e5e7eb'};font:800 16px 'Plus Jakarta Sans'">${srcShortMap[topSrc.src] || topSrc.src}${topSrc.proj != null ? ' ' + fmtP(topSrc.proj) : ''}</span>` : ''}
-              ${forNick ? `<span style="padding:6px 12px;border-radius:10px;border:1px solid #22c55e88;background:#22c55e22;color:#4ade80;font:800 16px 'Plus Jakarta Sans'">${n} agree</span>` : ''}
+              ${headUri ? `<img src="${headUri}" style="width:76px;height:76px;border-radius:50%;object-fit:cover;background:#111827;border:2px solid #334155">` : `<div style="width:76px;height:76px;border-radius:50%;background:#111827;border:2px solid #334155"></div>`}
+              <div style="font:800 36px 'Plus Jakarta Sans';color:#fff;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(p.player)}${p.team ? ` <span style="font:700 22px 'Plus Jakarta Sans';color:#94a3b8">${escHtml(p.team)}</span>` : ''}</div>
+              ${forNick && topSrc ? `<span style="padding:6px 12px;border-radius:10px;border:1px solid ${srcCol[topSrc.src] || '#64748b'}88;background:${srcCol[topSrc.src] || '#64748b'}22;color:${srcCol[topSrc.src] || '#e5e7eb'};font:800 20px 'Plus Jakarta Sans'">${srcShortMap[topSrc.src] || topSrc.src}${topSrc.proj != null ? ' ' + fmtP(topSrc.proj) : ''}</span>` : ''}
+              ${forNick ? `<span style="padding:6px 12px;border-radius:10px;border:1px solid #22c55e88;background:#22c55e22;color:#4ade80;font:800 20px 'Plus Jakarta Sans'">${n} agree</span>` : ''}
             </div>`;
-          const match = `<div style="display:flex;align-items:center;gap:8px;padding:10px 20px;border-bottom:1px solid #1e293b;font:800 17px 'Plus Jakarta Sans';color:#cbd5e1">${im(t[0])} ${t[0]} <span style="color:#64748b">@</span> ${im(t[1])} ${t[1]}<span style="margin-left:auto;color:#94a3b8;font:700 15px 'Plus Jakarta Sans'">${escHtml(p.gameTime || '')}</span></div>`;
+          const match = `<div style="display:flex;align-items:center;gap:8px;padding:10px 20px;border-bottom:1px solid #1e293b;font:800 22px 'Plus Jakarta Sans';color:#cbd5e1">${im(t[0])} ${t[0]} <span style="color:#64748b">@</span> ${im(t[1])} ${t[1]}<span style="margin-left:auto;color:#94a3b8;font:700 20px 'Plus Jakarta Sans'">${escHtml(p.gameTime || '')}</span></div>`;
           const be = best ? edgeAt(best.price) : null;
           const main = `<div style="display:flex;align-items:center;gap:16px;padding:16px 20px;border-bottom:1px solid #1e293b">
               <div style="flex:1">
-                <div style="font:800 36px 'Plus Jakarta Sans';color:#fff;line-height:1.05"><span style="color:${sideC}">${p.side === 'O' ? 'O' : 'U'}${p.line}</span> <span style="font-size:22px;letter-spacing:.04em">· ${escHtml(mkt.toUpperCase())}</span></div>
-                <div style="font:700 22px 'Plus Jakarta Sans';color:#e2e8f0;margin-top:6px">play to <b style="color:#fff">${pt.odds}</b></div>
+                <div style="font:800 50px 'Plus Jakarta Sans';color:#fff;line-height:1.05"><span style="color:${sideC}">${p.side === 'O' ? 'O' : 'U'}${p.line}</span> <span style="font-size:30px;letter-spacing:.04em">· ${escHtml(mkt.toUpperCase())}</span></div>
+                <div style="font:700 30px 'Plus Jakarta Sans';color:#e2e8f0;margin-top:6px">play to <b style="color:#fff">${pt.odds}</b></div>
               </div>
-              ${best ? `<div style="display:flex;align-items:center;gap:12px">${_badgesFor(best, 1.7)}<div style="text-align:right"><div style="font:800 40px 'JetBrains Mono',monospace;color:#60a5fa;line-height:1">${_ooFmtPrice(best.price)}</div><div style="font:700 15px 'JetBrains Mono',monospace;color:#4ade80;margin-top:4px">${[fmtE(be), depthOf(best) ? _ooFmtUsd(depthOf(best)) : ''].filter(Boolean).join(' · ')}</div></div></div>` : ''}
+              ${best ? `<div style="display:flex;align-items:center;gap:12px">${_badgesFor(best, 2.1)}<div style="text-align:right"><div style="font:800 56px 'JetBrains Mono',monospace;color:#60a5fa;line-height:1">${_ooFmtPrice(best.price)}</div><div style="font:700 22px 'JetBrains Mono',monospace;color:#4ade80;margin-top:4px">${[fmtE(be), depthOf(best) ? _ooFmtUsd(depthOf(best)) : ''].filter(Boolean).join(' · ')}</div></div></div>` : ''}
             </div>`;
-          const others = ok.slice(1, 9).map(o => { const d = depthOf(o); return `<span style="display:inline-flex;align-items:center;gap:6px;margin:5px 16px 5px 0;white-space:nowrap">${_badgesFor(o, 1.05)}<span style="font:800 18px 'JetBrains Mono',monospace;color:#fff">${_ooFmtPrice(o.price)}</span><span style="font:700 13px 'JetBrains Mono',monospace;color:#4ade80">${fmtE(edgeAt(o.price))}</span>${d ? `<span style="font:700 13px 'JetBrains Mono',monospace;color:#fbbf24">${_ooFmtUsd(d)}</span>` : ''}</span>`; }).join('');
-          const alts = altGroups.slice(0, 2).map(gg => { const b = _collapseClones(gg.rows.filter(o => _ooPlayable(o.price, gg.pt.odds)))[0]; return `alt ${p.side === 'O' ? 'o' : 'u'}${gg.points} ${_ooFmtPrice(b.price)} ${escHtml(b.sportsbook)} → ${_ooFmtPrice(gg.pt.odds)}`; }).join(' · ');
-          const booksRow = (others || alts) ? `<div style="padding:10px 20px;border-bottom:${forNick ? '1px solid #1e293b' : 'none'}">${others}${alts ? `<div style="font:700 14px 'JetBrains Mono',monospace;color:#c4b5fd;margin-top:4px">${alts}</div>` : ''}</div>` : '';
+          const others = ok.slice(1, 5).map(o => { const d = depthOf(o); return `<span style="display:inline-flex;align-items:center;gap:6px;margin:5px 16px 5px 0;white-space:nowrap">${_badgesFor(o, 1.35)}<span style="font:800 26px 'JetBrains Mono',monospace;color:#fff">${_ooFmtPrice(o.price)}</span><span style="font:700 18px 'JetBrains Mono',monospace;color:#4ade80">${fmtE(edgeAt(o.price))}</span>${d ? `<span style="font:700 18px 'JetBrains Mono',monospace;color:#fbbf24">${_ooFmtUsd(d)}</span>` : ''}</span>`; }).join('') + (ok.length > 5 ? `<span style="font:700 20px 'Plus Jakarta Sans';color:#94a3b8">+${ok.length - 5} more</span>` : '');
+          const alts = altGroups.slice(0, 1).map(gg => { const b = _collapseClones(gg.rows.filter(o => _ooPlayable(o.price, gg.pt.odds)))[0]; return `alt ${p.side === 'O' ? 'o' : 'u'}${gg.points} ${_ooFmtPrice(b.price)} ${escHtml(b.sportsbook)} → ${_ooFmtPrice(gg.pt.odds)}`; }).join(' · ');
+          const booksRow = (others || alts) ? `<div style="padding:10px 20px;border-bottom:${forNick ? '1px solid #1e293b' : 'none'}">${others}${alts ? `<div style="font:700 20px 'JetBrains Mono',monospace;color:#c4b5fd;margin-top:4px">${alts}</div>` : ''}</div>` : '';
           const chip = (src, proj, odds, ev, faint) => {
             const c = srcCol[src] || '#64748b';
             const sp = _sourceFairProb({ odds, ev }); const spt = sp ? _ooFmtPrice(_ooToAm(1.05 / sp)) : '';
-            return `<div style="display:flex;align-items:center;gap:10px;padding:9px 14px;border-radius:12px;border:1px solid ${c}55;border-left:4px solid ${c};background:${c}${faint ? '0d' : '16'};font:700 16px 'JetBrains Mono',monospace;color:#e5e7eb">
+            return `<div style="display:flex;align-items:center;gap:10px;padding:9px 14px;border-radius:12px;border:1px solid ${c}55;border-left:4px solid ${c};background:${c}${faint ? '0d' : '16'};font:700 20px 'JetBrains Mono',monospace;color:#e5e7eb">
               <span style="color:${c};font-weight:800">${src === 'blitz' ? 'BLITZ' : (srcShortMap[src] || src).toUpperCase()}</span>${proj != null ? `<span style="color:#fff">${fmtP(proj)}</span>` : ''}
               <span style="margin-left:auto;color:#cbd5e1">${odds ? _ooFmtPrice(odds) : ''}</span>${ev != null && !isNaN(ev) ? `<span style="color:#4ade80">+${Number(ev).toFixed(1)}%</span>` : ''}${spt ? `<span style="color:#fbbf24">→ ${spt}</span>` : ''}</div>`;
           };
@@ -6613,20 +6734,31 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
           tiles.push({ date: p.date, html: `<div style="background:#0b1220;border:1px solid #1e293b;border-radius:20px;overflow:hidden">${head}${match}${main}${booksRow}${srcGrid}</div>` });
         }
       });
-      // Tile layout: header + 2 tiles per row; a date bar when the card spans several days
-      let grid = '', curD = null, cells = [];
-      const flush = () => { if (cells.length) grid += `<div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px">${cells.join('')}</div>`; cells = []; };
-      tiles.forEach(tl => { if (pg.multiDate && tl.date !== curD) { flush(); curD = tl.date; grid += `<div style="font:800 20px 'Plus Jakarta Sans';color:#fff;letter-spacing:.06em;margin:6px 4px 10px">${fmtDateHdr(tl.date)}</div>`; } cells.push(tl.html); });
-      flush();
-      if (localStorage.getItem('nfl_card_style') !== 'table') return `
+      // Tile layout: header + 2 tiles per row; a date bar when the card spans several days.
+      // Big slates are split into several pictures (8 tiles each, 6 on Nick's) so each one stays
+      // close to phone-screen shape and readable — one tall image got shrunk until nothing could be read.
+      if (localStorage.getItem('nfl_card_style') !== 'table') {
+        const per = forNick ? 6 : 8;
+        const chunks = []; for (let i = 0; i < tiles.length; i += per) chunks.push(tiles.slice(i, i + per));
+        if (!chunks.length) chunks.push([]);
+        return chunks.map((ch, ci) => {
+          let grid = '', curD = null, cells = [];
+          const flush = () => { if (cells.length) grid += `<div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px">${cells.join('')}</div>`; cells = []; };
+          const dset = [...new Set(ch.map(t => t.date))];
+          ch.forEach(tl => { if (dset.length > 1 && tl.date !== curD) { flush(); curD = tl.date; grid += `<div style="font:800 26px 'Plus Jakarta Sans';color:#fff;letter-spacing:.06em;margin:6px 4px 12px">${fmtDateHdr(tl.date)}</div>`; } cells.push(tl.html); });
+          flush();
+          const d0 = dset[0] || pg.date, d1 = dset[dset.length - 1] || pg.dateTo;
+          return `
       <div style="width:2000px;padding:28px;background:#020617;box-sizing:border-box;font-family:'Plus Jakarta Sans',sans-serif">
         <div style="display:flex;align-items:center;justify-content:space-between;margin:0 4px 20px">
-          <div style="font:800 22px 'Plus Jakarta Sans';color:#94a3b8;letter-spacing:.14em">NFL MODEL</div>
-          <div style="font:800 40px 'Plus Jakarta Sans';color:#fff;letter-spacing:.02em">${pg.multiDate ? fmtDateHdr(pg.date) + ' – ' + fmtDateHdr(pg.dateTo) : fmtDateHdr(pg.date)}</div>
-          <div style="font:800 34px 'Plus Jakarta Sans';color:#60a5fa">${shown} PROPS</div>
+          <div style="font:800 26px 'Plus Jakarta Sans';color:#94a3b8;letter-spacing:.14em">NFL MODEL</div>
+          <div style="font:800 44px 'Plus Jakarta Sans';color:#fff;letter-spacing:.02em">${d0 !== d1 ? fmtDateHdr(d0) + ' – ' + fmtDateHdr(d1) : fmtDateHdr(d0)}</div>
+          <div style="font:800 36px 'Plus Jakarta Sans';color:#60a5fa">${shown} PROPS${chunks.length > 1 ? ` <span style="color:#94a3b8;font-size:28px">· ${ci + 1}/${chunks.length}</span>` : ''}</div>
         </div>
         ${grid}
       </div>`;
+        });
+      }
       return `
       <div style="width:${TW}px;padding:24px;background:#020617;box-sizing:border-box;font-family:'Plus Jakarta Sans',sans-serif">
         <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:12px">
@@ -6650,22 +6782,30 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
         <div style="display:grid;grid-template-columns:repeat(${cols},1fr);gap:${Math.round(14*F)}px">${cards}</div>
       </div>`;
 
+    const htmls = [].concat(html);
     const panel = document.createElement('div');
     panel.style.cssText = 'position:fixed;left:-99999px;top:0;';
-    panel.innerHTML = html;
     document.body.appendChild(panel);
-    await new Promise(r => setTimeout(r, 60));
     try {
-      const canvas = await html2canvas(panel.firstElementChild, { scale: 2, backgroundColor: '#020617', useCORS: true, logging: false });
-      const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
-      const fname = `nfl-props${forNick ? '-nick' : ''}-${pg.date}${pg.multiDate ? '_to_' + pg.dateTo : ''}.png`;
-      const file = new File([blob], fname, { type: 'image/png' });
+      const shots = [];
+      const base = `nfl-props${forNick ? '-nick' : ''}-${pg.date}${pg.multiDate ? '_to_' + pg.dateTo : ''}`;
+      for (let hi = 0; hi < htmls.length; hi++) {
+        if (htmls.length > 1) setBtn(`Rendering ${hi + 1}/${htmls.length}…`);
+        panel.innerHTML = htmls[hi];
+        await new Promise(r => setTimeout(r, 60));
+        const canvas = await html2canvas(panel.firstElementChild, { scale: 2, backgroundColor: '#020617', useCORS: true, logging: false });
+        const b = await new Promise(r => canvas.toBlob(r, 'image/png'));
+        shots.push({ blob: b, fname: base + (htmls.length > 1 ? `-${hi + 1}of${htmls.length}` : '') + '.png' });
+      }
+      const blob = shots[0].blob, fname = shots[0].fname;
+      const files = shots.map(x => new File([x.blob], x.fname, { type: 'image/png' }));
+      const file = files[0];
       if (opts.send) {
         if (!cardShown.length) { alert('Nothing made the card (every pick was dropped by the live re-check), so nothing was sent.'); }
         else {
           setBtn('Sending…');
-          // just the picture (plus the role tag) — no caption text
-          if (await _discordPost(blob, fname, '', mode)) {
+          // just the picture(s) (plus the role tag) — no caption text; all pages in one post
+          if (await _discordPost(shots, fname, '', mode)) {
             const added = forNick ? 0 : logSentPicks(cardShown); // only the Partners card feeds the Sent tracker
             // text version of what went out, on the clipboard (paste it back on the Sent tab if ever needed)
             _copyText(cardShown.map(({ p, best }) => _sentTextLine({ player: p.player, side: p.side, line: p.line, market: p.market, odds: best ? _ooFmtPrice(best.price) : String(p.odds || '') })).join('\n'));
@@ -6674,11 +6814,11 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
             console.log('[discord] sent', cardShown.length, 'picks,', added, 'new in Sent tracker');
           }
         }
-      } else if (navigator.canShare && navigator.canShare({ files: [file] }) && pages.length === 1) {
-        try { await navigator.share({ files: [file], title: fname }); }
-        catch(e) { _downloadBlob(blob, fname); }
+      } else if (navigator.canShare && navigator.canShare({ files }) && pages.length === 1) {
+        try { await navigator.share({ files, title: fname }); }
+        catch(e) { shots.forEach(x => _downloadBlob(x.blob, x.fname)); }
       } else {
-        _downloadBlob(blob, fname);
+        shots.forEach(x => _downloadBlob(x.blob, x.fname));
       }
       if (forNick && cardShown.length) {
         // Nick card made: drawn picks are tracked; candidates that didn't make it are dropped from tracking
@@ -7997,6 +8137,49 @@ function ooCopyLinesForPlay(p, rows, indent, withSources = true) {
   });
   return out;
 }
+// Partners copy (Telegram): one bold headline per pick, then ONE line of books and the depth.
+// **bold** is what Telegram/Discord turn bold when typed; the clipboard also gets an HTML copy with <b>.
+function _partnersPickLines(p, rows, pt, mktLabel) {
+  const B = t => '**' + t + '**';
+  const sd = p.side === 'O' ? 'O' : 'U';
+  const nm = p.player + (p.team ? ' (' + p.team + ')' : '');
+  const out = [B(nm) + ' — ' + B(sd + p.line + ' ' + mktLabel) + ' ' + p.odds];
+  const books = list => {
+    const seen = new Set(), u = [];
+    list.slice().sort((a, b) => parseInt(b.price) - parseInt(a.price)).forEach(o => { const k = String(o.sportsbook).toLowerCase(); if (!seen.has(k)) { seen.add(k); u.push(o); } });
+    const shown = u.slice(0, 4).map(o => o.sportsbook + ' ' + _ooFmtPrice(o.price));
+    return shown.join(' · ') + (u.length > 4 ? ` · +${u.length - 4} more` : '');
+  };
+  const depth = (list, to) => { const d = _ooDepthLine(list, to); const m = d && d.match(/: (\$[\d.]+k?)/); return m ? ' · 💰 ' + m[1] : ''; };
+  const ptOdds = pt ? pt.odds : null;
+  if (rows && rows.length) {
+    const m = ooMatchProp(p, rows);
+    const ok = m.exact.filter(o => _ooPlayable(o.price, ptOdds));
+    out.push('Play to ' + B(_ooFmtPrice(ptOdds || p.odds)) + (ok.length ? ' · ' + books(ok) : m.exact.length ? ' · (nothing at play-to yet)' : '') + (ptOdds ? depth(m.exact, ptOdds) : ''));
+    _ooGroupOther(p, m.other).filter(g => g.pt).forEach(g => {
+      const gok = g.rows.filter(o => _ooPlayable(o.price, g.pt.odds)); if (!gok.length) return;
+      out.push('↳ Alt ' + B(sd + g.points) + ' play to ' + B(_ooFmtPrice(g.pt.odds)) + ' · ' + books(gok) + depth(g.rows, g.pt.odds));
+    });
+  } else {
+    out.push('Play to ' + B(ptOdds || p.odds));
+    (Array.isArray(p.altLines) ? p.altLines : []).slice().sort((a, b) => Math.abs(a.line - p.line) - Math.abs(b.line - p.line)).forEach(al => {
+      const apt = _ensemblePlayToAtLine(p, al.line); if (apt) out.push('↳ Alt ' + B(sd + al.line) + ' play to ' + B(apt.odds));
+    });
+  }
+  return out;
+}
+const _mdBoldToHtml = t => t.split('\n').map(l => escHtml(l).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')).join('<br>');
+function _copyRich(text, onOk) {
+  try {
+    if (navigator.clipboard && window.ClipboardItem) {
+      return navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([_mdBoldToHtml(text)], { type: 'text/html' }) })])
+        .then(onOk).catch(() => navigator.clipboard.writeText(text).then(onOk).catch(() => fallbackCopy(text, onOk)));
+    }
+  } catch (e) {}
+  if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).then(onOk).catch(() => fallbackCopy(text, onOk));
+  fallbackCopy(text, onOk);
+}
+
 async function fetchLiveOdds(id) {
   const ev = _sched.events.find(e => e.id === id);
   if (!ev) return alert('Event not found');
