@@ -104,3 +104,4 @@ STORAGE BUTTON
 * Partners copy: no emojis, every book listed.
 * Sent tab → 📤 Post recap: pick Partners Discord, Nick Discord and/or Telegram (the ones set up are ticked).
 * Weekly 📋 (Ensemble): copies the week recap AND posts it straight to Nick's Discord + Telegram (whichever are set up), no confirm.
+* ✈️ Telegram: leave the channel box empty and the tracker finds the channel itself (bot must be admin + one message posted in the channel).
