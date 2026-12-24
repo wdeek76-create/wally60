@@ -25607,6 +25607,19 @@ function _mGamesSelLoad() { morningGamesSel = new Set(); try { const d = JSON.pa
 function _mGamesSelSave() { try { localStorage.setItem(MORNING_GAMES_SEL_KEY, JSON.stringify({ day: localYMD(new Date()), sel: [...morningGamesSel] })); } catch (e) {} }
 function _mGameTeams(g) { const m = String(g || "").toUpperCase().match(/([A-Z]{2,3})\s*@\s*([A-Z]{2,3})/); return m ? [normTeamAbbr(m[1]) || m[1], normTeamAbbr(m[2]) || m[2]] : []; }
 // does this prop belong to one of the selected games? (by its game string, else by its team)
+// TIP OFF, "have I run this game yet?": picking a game by hand marks it as waiting for fresh files. A source's props for that game count only
+// once that source has been uploaded AFTER the pick, so an earlier run's numbers never show as bets for games you have not run. Kept in its own small key; the uploaded props themselves are not touched.
+const TIPOFF_RUN_KEY = "nba_tipoff_run_v1", TIPOFF_RUN_GRACE_MS = 0; let _mRun = null;
+function _mRunLoad() { if (_mRun && _mRun.day === localYMD(new Date())) return _mRun; _mRun = null; try { const d = JSON.parse(localStorage.getItem(TIPOFF_RUN_KEY) || "null"); if (d && d.day === localYMD(new Date())) _mRun = d; } catch (e) {} if (!_mRun) _mRun = { day: localYMD(new Date()), up: {}, need: {} }; _mRun.up = _mRun.up || {}; _mRun.need = _mRun.need || {}; return _mRun; }
+function _mRunSave() { try { localStorage.setItem(TIPOFF_RUN_KEY, JSON.stringify(_mRun)); } catch (e) {} }
+function _mRunUploaded(src) { if (MORNING_PROFILE !== "tipoff") return; const r = _mRunLoad(); r.up[src] = Date.now(); _mRunSave(); }
+function _mRunPicked(key, on) { if (MORNING_PROFILE !== "tipoff") return; const r = _mRunLoad(); if (!on) delete r.need[key]; else { const last = Math.max(0, ...Object.values(r.up)); if (Date.now() - last > TIPOFF_RUN_GRACE_MS) r.need[key] = Date.now(); } _mRunSave(); }
+function _mRunNeed(p) { const r = _mRunLoad(); if (!Object.keys(r.need).length) return 0; const gt = _mGameTeams(p.game), tm = gt.length ? gt : [normTeamAbbr(p.team || "") || String(p.team || "").toUpperCase()]; let n = 0; Object.entries(r.need).forEach(([k, ts]) => { if (!morningGamesSel.has(k)) return; if (_mGameTeams(k).some(t => tm.includes(t)) && ts > n) n = ts; }); return n; }
+function _mRunOk(src, p) { if (MORNING_PROFILE !== "tipoff") return true; const n = _mRunNeed(p); return !n || (_mRunLoad().up[src] || 0) >= n; }
+function morningRunUseOld() { const r = _mRunLoad(); r.need = {}; _mRunSave(); showToast("Using the files already uploaded for every picked game"); renderMorning(); }
+function _mRunNoticeHtml() { try { if (MORNING_PROFILE !== "tipoff") return ""; const r = _mRunLoad(), wait = Object.keys(r.need).filter(k => morningGamesSel.has(k)); if (!wait.length) return "";
+    const rows = wait.map(k => { const fresh = MORNING_SRC_KEYS.filter(s2 => (r.up[s2] || 0) >= r.need[k]), miss = MORNING_SRC_KEYS.filter(s2 => !fresh.includes(s2)); return miss.length ? `<b style="color:#fff;">${_mEsc(k)}</b> ${fresh.map(s2 => `<span style="color:#4ade80;">${_mSrc(s2).label} \u2713</span>`).join(" ")} ${miss.map(s2 => `<span style="color:#f87171;">${_mSrc(s2).label} \u2717</span>`).join(" ")}` : ""; }).filter(Boolean); if (!rows.length) return "";
+    return `<div style="margin-top:12px;padding:10px 12px;border:1px solid #f8717166;border-left:4px solid #f87171;border-radius:10px;background:#f8717112;font-size:12px;color:#fecaca;line-height:1.7;"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><b style="letter-spacing:.6px;">NOT RUN YET \u00b7 waiting for fresh CSVs</b><span style="color:#d4dae3;">Earlier files are ignored for these games until each source is uploaded again.</span><button onclick="morningRunUseOld()" title="Count the files already uploaded for these games after all" style="margin-left:auto;background:transparent;border:1px solid #f87171;color:#fecaca;border-radius:6px;padding:3px 10px;font-size:11px;font-weight:800;cursor:pointer;">USE THE OLD FILES</button></div>${rows.map(x => `<div>${x}</div>`).join("")}</div>`; } catch (e) { return ""; } }
 // A game that is not on today's slate (the CSVs also carry later days, e.g. Christmas): known only once today's slate has loaded.
 function _mOffSlate(game) { let sl = null; try { sl = _lineupGamesLoad(); } catch (e) {} if (!sl || !sl.length) return false; const gt = _mGameTeams(game); if (gt.length !== 2) return false; return !sl.some(g => (g.away === gt[0] && g.home === gt[1]) || (g.away === gt[1] && g.home === gt[0])); }
 function _mGameSelOk(p) {
@@ -25619,9 +25632,9 @@ function _mGameSelOk(p) {
   if (t) return teams.has(t);
   return true;   // no team known: never hide a prop by accident
 }
-function morningToggleGameSel(key) { try { _mTipoffRwRefresh(); } catch (e) {} window._mGamesAuto = false; if (key === "*") morningGamesSel.clear(); else if (morningGamesSel.has(key)) morningGamesSel.delete(key); else morningGamesSel.add(key); _mGamesSelSave(); renderMorning(); }
+function morningToggleGameSel(key) { try { _mTipoffRwRefresh(); } catch (e) {} window._mGamesAuto = false; if (key === "*") { morningGamesSel.clear(); try { const r = _mRunLoad(); r.need = {}; _mRunSave(); } catch (e) {} } else if (morningGamesSel.has(key)) { morningGamesSel.delete(key); _mRunPicked(key, false); } else { morningGamesSel.add(key); _mRunPicked(key, true); } _mGamesSelSave(); renderMorning(); }
 // a whole tip-time group at once ("7PMs (4)"): all of its games on, or all off if every one is already on
-function morningToggleGameGroup(i) { const g = (window._mChipGroups || [])[i]; if (!g || !g.length) return; try { _mTipoffRwRefresh(); } catch (e) {} window._mGamesAuto = false; const allOn = g.every(k => morningGamesSel.has(k)); g.forEach(k => { if (allOn) morningGamesSel.delete(k); else morningGamesSel.add(k); }); _mGamesSelSave(); renderMorning(); }
+function morningToggleGameGroup(i) { const g = (window._mChipGroups || [])[i]; if (!g || !g.length) return; try { _mTipoffRwRefresh(); } catch (e) {} window._mGamesAuto = false; const allOn = g.every(k => morningGamesSel.has(k)); g.forEach(k => { if (allOn) { morningGamesSel.delete(k); _mRunPicked(k, false); } else { if (!morningGamesSel.has(k)) _mRunPicked(k, true); morningGamesSel.add(k); } }); _mGamesSelSave(); renderMorning(); }
 const TIPOFF_CHIP_FADE_MIN = 10;   // a game's chip leaves the GAMES row this long after its tip
 // once a minute on the Tip Off tab: when another game crosses that mark the row is redrawn (never while you are typing in a box)
 let _mStartedSig = "";
@@ -25683,7 +25696,7 @@ function _mGamesSelHtml() {
         </button>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">${gr.games.map(g => { const gt = _mGameTeams(g.key), has = gt.some(t => onBoards.has(t)); return dim(chip(g.key, morningGamesSel.has(g.key), has ? ` <span style="opacity:.6;font-size:10px;">\u25cf</span>` : ""), g); }).join("")}</div>
       </div>`; }).join("")}
-    </div></div>`;
+    </div>${_mRunNoticeHtml()}</div>`;
 }
 function _mLoadProfileState(pr) {   // first visit of a profile: everything from its own storage keys
   morningPs = {}; morningPsX = {}; pr.sources.forEach(x => { morningPs[x.key] = []; morningPsX[x.key] = []; });
@@ -27147,6 +27160,7 @@ function computeMorningEnsemble(ps) {
   const pastedStat = {};    // src|stat -> bool (that source's board for this market is in)
   MORNING_SRC_KEYS.forEach(src => (ps[src] || []).forEach(p => {
     if (!_mGameSelOk(p)) return;   // TIP OFF: outside the chosen game(s)
+    if (!_mRunOk(src, p)) return;  // TIP OFF: this game was picked after this source's last upload, so it has not been run yet
     const pk = resolveNorm(p.player);
     (coverage[src + "|" + p.stat] = coverage[src + "|" + p.stat] || new Set()).add(pk);
     pastedStat[src + "|" + p.stat] = true;
@@ -27877,7 +27891,7 @@ function _mImportCsvFile(src, f, bulk) {
       n += list.length; per.push(`${stat} ${list.length}`);
     });
     if (nx) per.push(`extra ${nx}`);
-    saveMorningPs(); saveMorningPsX(); _mHashSave(src, "CSV", text);
+    saveMorningPs(); saveMorningPsX(); _mHashSave(src, "CSV", text); _mRunUploaded(src);
     // TIP OFF with no game picked yet: the matchups in this file become the pick (a later file for another game adds its own)
     try { if (MORNING_PROFILE === "tipoff") { const gs = new Set(stats.flatMap(st => res.byStat[st].map(r => _mGameTeams(r.game))).filter(t => t.length === 2).map(t => t.join(" @ "))); if (gs.size && (!morningGamesSel.size || window._mGamesAuto)) { gs.forEach(g => morningGamesSel.add(g)); window._mGamesAuto = true; _mGamesSelSave(); per.push(`games: ${[...gs].join(", ")}`); } } } catch (e) {}
     const msg = `${_mSrc(src).label} CSV: ${n} props · ${per.join(" · ")}${res.skipped.length ? ` · skipped ${res.skipped.length} other market${res.skipped.length === 1 ? "" : "s"}` : ""}`;
@@ -27962,7 +27976,7 @@ function morningImport() {
   });
   const prev = (morningPs[src] || []).filter(p => p.stat === stat).length;
   morningPs[src] = (morningPs[src] || []).filter(p => p.stat !== stat).concat(Object.values(byKey));
-  saveMorningPs(); _mHashSave(src, stat, raw);
+  saveMorningPs(); _mHashSave(src, stat, raw); _mRunUploaded(src);
   try { if (MORNING_PROFILE === "tipoff") { const gs = new Set(Object.values(byKey).map(r => _mGameTeams(r.game)).filter(t => t.length === 2).map(t => t.join(" @ "))); if (gs.size && (!morningGamesSel.size || window._mGamesAuto)) { gs.forEach(g => morningGamesSel.add(g)); window._mGamesAuto = true; _mGamesSelSave(); } } } catch (e) {}
   try { morningSoloCapture(src, stat, results); } catch (e) { console.warn("[MORNING solo] capture failed", e); }
   const n = Object.values(byKey).length;
