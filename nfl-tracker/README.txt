@@ -103,3 +103,4 @@ STORAGE BUTTON
 * Cards grouped by game (game bar with matchup, time, prop count); every book shown, no "+N more".
 * Partners copy: no emojis, every book listed.
 * Sent tab → 📤 Post recap: pick Partners Discord, Nick Discord and/or Telegram (the ones set up are ticked).
+* Weekly 📋 (Ensemble): copies the week recap AND posts it straight to Nick's Discord + Telegram (whichever are set up), no confirm.
