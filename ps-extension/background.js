@@ -215,24 +215,28 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function pageText() {   // runs inside the page
   let t = "";
   try { const sel = window.getSelection(); sel.removeAllRanges(); sel.selectAllChildren(document.body); t = sel.toString(); sel.removeAllRanges(); } catch (e) {}
-  if (!t || t.length < 200) { try { t = document.body.innerText || ""; } catch (e) {} }
-  return t;
+  let inner = ""; try { inner = document.body.innerText || ""; } catch (e) {}
+  // every piece of visible text on its own line: closest to what a hand copy gives when the page glues things together
+  let nodes = ""; try { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), out = []; let n; while ((n = w.nextNode())) { const v = n.nodeValue.replace(/\s+/g, " ").trim(), p = n.parentElement; if (!v || !p || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(p.tagName)) continue; out.push(v); if (out.length > 6000) break; } nodes = out.join("\n"); } catch (e) {}
+  if (!t || t.length < 200) t = inner;
+  return { t, inner, nodes };
 }
 async function grabPage(url) {
   let tab;
   try { tab = await chrome.tabs.create({ url, active: false }); } catch (e) { return { err: "could not open the page" }; }
-  let text = "", prev = -1, stable = 0, err = "";
+  let text = "", prev = -1, stable = 0, err = "", extra = null;
   try {
     for (let i = 0; i < 28; i++) {                          // up to ~45 seconds: the page has to load, then stop changing
       await sleep(i < 2 ? 2500 : 1500);
       let cur = "";
-      try { const r = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: pageText }); cur = (r && r[0] && r[0].result) || ""; } catch (e) { err = String(e && e.message || e).slice(0, 80); continue; }
+      try { const r = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: pageText }); const res = (r && r[0] && r[0].result) || ""; if (res && typeof res === "object") { cur = res.t || ""; extra = res; } else cur = res || ""; } catch (e) { err = String(e && e.message || e).slice(0, 80); continue; }
       if (cur.length > 1500 && cur.length === prev) { stable++; if (stable >= 2) { text = cur; break; } } else stable = 0;
       prev = cur.length; text = cur;
     }
   } finally { try { await chrome.tabs.remove(tab.id); } catch (e) {} }
   if (!text || text.length < 400) return { err: err || "the page came back empty (logged out?)" };
-  return { text };
+  const cut = v => String(v || "").slice(0, 400000);
+  return extra ? { text: cut(text), alt: cut(extra.inner), alt2: cut(extra.nodes) } : { text };
 }
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || msg.type !== "psx-lineups") return;

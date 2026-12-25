@@ -66,6 +66,10 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 - **Sims folder**: sim exports are saved in `Sims` inside the labeled-files folder (Downloads/PropShop/Sims/RGSIM-NBA 2.31pm.csv).
 - **No export on a sim error**: if the page shows an error (alert / toast) after Run simulation, auto export does nothing, so the previous run's results are not saved as a new sim.
 
+## 3.6
+
+- UPDATE LINEUPS: each page is sent three ways (as a copy, as laid out, one piece of text per line) so the Blender can use whichever reads cleanly. Fixes Tabs coming back with 0 starters.
+
 ## 3.5
 
 - UPDATE LINEUPS also fetches the RotoGrinders Situation Room grid (RG impact ratings), the same way as the two lineup pages.

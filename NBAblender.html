@@ -26224,6 +26224,8 @@ function parseTabsLineups(text) {
       if (newsKind === "gtd") { const nm = nameFromNews(line); if (nm) { const k = resolveNorm(nm); teams[team].gtd.push(k); players[k] = players[k] || { name: nm, team, role: "gtd" }; } newsKind = null; continue; }
       continue;
     }
+    // position and name on ONE line ("PG Stephon Castle" / "PGStephon Castle"): how the page reads when it is not copied by hand
+    if (!pos) { const gl = line.match(/^(PG|SG|SF|PF|C)\s+([A-Z].*)$/) || line.match(/^(PG|SG|SF|PF|C)([A-Z][A-Za-z'.\u00c0-\u024f-]+\s.*)$/); if (gl) { lines.splice(idx, 1, gl[1], gl[2]); idx--; continue; } }
     if (POSS.has(line)) { pos = line; continue; }
     if (pos) {
       let nm = line;
@@ -27013,14 +27015,19 @@ function _lineupExtFetch() { const X = window._lxExt;
   X.busy = true; X.last = "fetching RG, Tabs and RG impact\u2026"; try { renderMorning(); } catch (e) {}
   return new Promise(res => { const id = "lx" + Date.now(); const done = m => { X.busy = false; const out = [];
       [["RG", m && m.rg], ["Tabs", m && m.tabs]].forEach(([src, r]) => { if (!r || !r.text) { const why = (r && r.err) || "no answer"; out.push(`${src} \u2717 ${why}`); _lineupReport = _lineupReport.filter(x => !(x.text.startsWith(src + ":") || x.text.startsWith(src + " "))).concat([{ bad: true, text: `${src}: the extension could not read the page (${why}). Open it once to check you are logged in, or paste it.` }]); return; }
-        const rep = _lineupImportText(src, r.text); out.push(rep.some(x => x.bad) ? `${src} \u2717 could not be read` : `${src} \u2713`); });
+        // the extension sends the page three ways (as a copy would, as the page lays it out, one piece of text per line): the first that reads cleanly wins
+        let rep = null; for (const t of [r.text, r.alt, r.alt2].filter(x => x && x.length > 200)) { rep = _lineupImportText(src, t); if (!rep.some(x => x.bad)) break; }
+        out.push(rep.some(x => x.bad) ? `${src} \u2717 could not be read` : `${src} \u2713`); });
+      X.raw = m || null;
       // RG IMPACT (Situation Room): the same store the paste box fills
       { const r = m && m.impact; if (!r) out.push("RG impact \u2717 needs extension 3.5"); else if (!r.text) out.push(`RG impact \u2717 ${r.err || "no answer"}`); else { let n = 0, d = null; try { d = parseRgImpact(r.text); n = Object.keys(d.players || {}).length; } catch (e) {} if (n) { try { localStorage.setItem(RG_IMPACT_KEY, JSON.stringify(d)); } catch (e) {} out.push(`RG impact \u2713 ${n}`); } else out.push("RG impact \u2717 could not be read"); } }
       if (X.rw) out.unshift(X.rw); X.last = out.join(" \u00b7 ") + " \u00b7 " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); showToast("Lineups: " + out.join(" \u00b7 ")); try { renderMorning(); _lineupLiveKick(); } catch (e) {} res(true); };
     X.wait = { id, done, t: setTimeout(() => { if (X.wait && X.wait.id === id) { X.wait = null; done({ rg: { err: "timed out" }, tabs: { err: "timed out" }, impact: { err: "timed out" } }); } }, 75000) };
     window.postMessage({ type: "psx-lineups-request", id }, "*"); });
 }
-function lineupExtBtnHtml() { const X = window._lxExt; return `<button onclick="lineupExtUpdate()" ${X.busy ? "disabled" : ""} title="${X.seen ? "Refreshes RotoWire, then the PropShop extension opens the RG and Tabs lineup pages in background tabs, reads them and imports them here \u2014 the same as pasting both." : "Refreshes RotoWire. RG and Tabs also need the PropShop extension 3.4 or newer loaded in this browser; pasting still works."}" style="background:${X.seen ? "#f97316" : "transparent"};border:1px solid #f97316;color:${X.seen ? "#050507" : "#fdba74"};border-radius:6px;padding:7px 14px;font-size:12px;font-weight:800;cursor:${X.busy ? "default" : "pointer"};">${X.busy ? "\u23f3 FETCHING\u2026" : "\u27f3 UPDATE LINEUPS"}</button>${X.last ? `<span style="align-self:center;font-size:10px;color:#a8b0bb;">${escapeHtmlBasic(X.last)}</span>` : X.seen ? "" : `<span style="align-self:center;font-size:10px;color:#6b7380;">extension not detected</span>`}`; }
+function lineupExtCopyRaw() { const m = window._lxExt.raw || {}, part = (k, r) => `===== ${k} =====\n` + (!r ? "(nothing)" : r.err ? "ERROR: " + r.err : ["text", "alt", "alt2"].filter(f => r[f]).map(f => `--- ${f} (${r[f].length} chars) ---\n${String(r[f]).slice(0, 6000)}`).join("\n")); const txt = [part("TABS", m.tabs), part("RG", m.rg), part("RG IMPACT", m.impact)].join("\n\n");
+  try { navigator.clipboard.writeText(txt).then(() => showToast("Copied what the extension read: paste it to Claude"), () => showToast("Copy failed")); } catch (e) { showToast("Copy failed"); } }
+function lineupExtBtnHtml() { const X = window._lxExt; return `<button onclick="lineupExtUpdate()" ${X.busy ? "disabled" : ""} title="${X.seen ? "Refreshes RotoWire, then the PropShop extension opens the RG and Tabs lineup pages in background tabs, reads them and imports them here \u2014 the same as pasting both." : "Refreshes RotoWire. RG and Tabs also need the PropShop extension 3.4 or newer loaded in this browser; pasting still works."}" style="background:${X.seen ? "#f97316" : "transparent"};border:1px solid #f97316;color:${X.seen ? "#050507" : "#fdba74"};border-radius:6px;padding:7px 14px;font-size:12px;font-weight:800;cursor:${X.busy ? "default" : "pointer"};">${X.busy ? "\u23f3 FETCHING\u2026" : "\u27f3 UPDATE LINEUPS"}</button>${X.raw && /\u2717/.test(X.last || "") ? `<button onclick="lineupExtCopyRaw()" title="Copies exactly what the extension read from the pages, to send for a fix" style="background:transparent;border:1px dashed #f87171;color:#fca5a5;border-radius:6px;padding:7px 10px;font-size:11px;font-weight:800;cursor:pointer;">COPY WHAT IT READ</button>` : ""}${X.last ? `<span style="align-self:center;font-size:10px;color:#a8b0bb;">${escapeHtmlBasic(X.last)}</span>` : X.seen ? "" : `<span style="align-self:center;font-size:10px;color:#6b7380;">extension not detected</span>`}`; }
 // Everything pasted in the three boxes, in one go (RG and Tabs first so RW's abbreviated names resolve).
 function morningParseLineupsAll() {
   let any = false;
