@@ -28684,7 +28684,7 @@ function morningCleanOrphans() {
 function morningSetResult(id, res) { const b = morningBets.find(x => String(x.id) === String(id)); if (!b) return; b.result = res; if (res === "pending") b.actual = null; saveMorningBets(); renderMorning(); }
 async function morningGradePending(auto) {
   const pending = morningBets.filter(b => b.result === "pending");
-  if (!pending.length && !morningSolo.some(x => x.result === "pending") && !morningShadow.some(x => x.result === "pending")) { if (!auto) showToast("Nothing pending to grade"); return; }
+  if (!pending.length && !morningSolo.some(x => x.result === "pending") && !morningShadow.some(x => x.result === "pending") && !plusLoad().some(x => x.result === "pending")) { if (!auto) showToast("Nothing pending to grade"); return; }
   const btn = document.getElementById("morning-grade-btn");
   if (btn) { btn.disabled = true; btn.textContent = "GRADING…"; }
   let graded = 0, waiting = 0; window._mGradeWhy = [];
@@ -28699,6 +28699,7 @@ async function morningGradePending(auto) {
   let soloGraded = 0;
   try { soloGraded = await morningGradeSolo(); } catch (e) { console.warn("[MORNING solo] grade failed", e); }
   try { soloGraded += await morningGradeShadow(); } catch (e) { console.warn("[MORNING extra] grade failed", e); }
+  try { soloGraded += await plusGrade(); } catch (e) { console.warn("[plus] grade failed", e); }
   try { await _mGradeParkedProfiles(auto); } catch (e) { console.warn("[grade parked]", e); }
   if (btn) { btn.disabled = false; btn.textContent = "GRADE PENDING"; }
   // everything graded (picks + solo lines): lineups and RG ratings are no longer needed today
@@ -28919,6 +28920,7 @@ function renderMorning() {
   if (!el) return;
   pruneMorningPs();
   const { cleared, blocked, funnel, misses, gates, pbOnly } = computeMorningEnsemble();
+  try { plusLog(misses); } catch (e) { console.warn("[plus] log", e); }
   const statOk = s => morningStatFilter === "ALL" || s === morningStatFilter;
   const today = localYMD(new Date());
   const card = "background:linear-gradient(135deg,#0c0d10 0%,#0a0d12 50%,#0c0d10 100%);border:1px solid #1a1d22;border-radius:10px;padding:14px;margin-bottom:16px;";
@@ -29031,6 +29033,7 @@ function renderMorning() {
     ${btn(`ALT LINES (${morningAltGroups(statOk).length})`, "morningSetView('lines')", morningView === "lines", "#f472b6")}
     ${btn(`SOLO (${morningSolo.filter(x => statOk(x.stat) && !MORNING_EXTRA_STATS.includes(x.stat)).length})`, "morningSetView('solo')", morningView === "solo", "#38bdf8")}
     ${btn(`EXTRA (${morningShadow.filter(x => x.result === "pending").length})`, "morningSetView('extra')", morningView === "extra", "#a3e635")}
+    ${btn(`PLUS MONEY (${plusLoad().filter(x => x.result === "pending").length})`, "morningSetView('plus')", morningView === "plus", "#4ade80")}
     ${btn(`OUT BUMPS${_box.on ? "" : " (off)"}`, "morningSetView('bumps')", morningView === "bumps", "#38bdf8")}
     ${_mAllSrcKeys().map(k => btn(`${_mSrc(k).label} (${counts[k]})`, `morningSetView('${k}')`, morningView === k, _mSrc(k).color)).join("")}
     <span style="flex:1;"></span>
@@ -29063,7 +29066,7 @@ function renderMorning() {
     viewBody = rows.length ? `<div style="font-size:11px;color:#a8b0bb;margin-bottom:6px;">Props with at least 2 sources that stopped at a gate — furthest along first.</div>
       <div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;"><thead><tr>${["PLAYER", "STAT", "SIDE", "LINE", "ODDS", "STOPPED AT", "WHY", "SOURCES (PROJ · EV)"].map(th).join("")}</tr></thead><tbody>
       ${rows.map(r => { const pr = {}, ev = {}; r.sources.forEach(({ src, prop }) => { pr[src] = prop.proj; ev[src] = prop.ev; }); return `<tr style="border-top:1px solid #1a1d22;">
-        ${td(_mPlayerCell(r.player, r.team))}${td(r.stat, "font-weight:800;color:#fff;")}${td(r.ou.toUpperCase(), `color:${r.ou === "over" ? "#4ade80" : "#f87171"};font-weight:700;`)}${td(r.line)}${td(_mMissOdds(r))}
+        ${td(_mPlayerCell(r.player, r.team))}${td(r.stat, "font-weight:800;color:#fff;")}${td(r.ou.toUpperCase(), `color:${r.ou === "over" ? "#4ade80" : "#f87171"};font-weight:700;`)}${td(r.line)}${td(_mMissOdds(r) + (plusLoad().some(x => _plusKey(x) === _plusKey(r)) ? ` <span title="Tracked in PLUS MONEY (not a bet)" style="font-size:9px;font-weight:800;color:#4ade80;border:1px solid #22c55e66;border-radius:4px;padding:0 4px;">TRACKED</span>` : ""))}
         ${td(GATE_SHORT[r.gate] || r.gate, "color:#fbbf24;font-weight:800;font-size:11px;")}${td(_mEsc(r.why) + _mMissOff(r), "color:#a8b0bb;white-space:normal;max-width:280px;")}
         ${td(`<span style="display:inline-flex;gap:5px;flex-wrap:wrap;">${_mSrcPills(pr, ev, null, null)}</span>`)}
       </tr>`; }).join("")}</tbody></table></div>` : `<div style="font-size:12px;color:#525a64;padding:8px 0;">No near misses.</div>`;
@@ -29073,6 +29076,8 @@ function renderMorning() {
     viewBody = morningSoloHtml(st => statOk(st) && !MORNING_EXTRA_STATS.includes(st));
   } else if (morningView === "extra") {
     viewBody = morningExtraHtml();
+  } else if (morningView === "plus") {
+    viewBody = plusHtml();
   } else {
     const src = morningView;
     const rows = (morningPs[src] || []).filter(p => statOk(p.stat) && _mNameHit(p.player)).sort((a, b) => (b.ev || 0) - (a.ev || 0));
@@ -29233,6 +29238,58 @@ async function morningGradeSolo() {
   }
   if (graded || tried) morningSoloSave();
   return graded;
+}
+// ── PLUS MONEY (tracked only, asked for) ────────────────────────────────────
+// A near miss that passed every gate except PROJ SIDE (a projection sits on the other side of the line) and is quoted at PLUS money.
+// Logged 1u flat at the best plus price the sources quoted, graded with GRADE PENDING, and never carded, sent or put in the Tracker.
+// Its own small key per tab (Morning / Tip Off); nothing here is ever written onto a bet. Once logged a row is never changed by a later run.
+const PLUS_KEY = "nba_plusmoney_v1", PLUS_MAX = 1500, PLUS_OFF = [["0-5% past", 0, 5], ["5-12% past", 5, 12], ["12%+ past", 12, Infinity]];
+let _plusCache = { k: "", v: [] };
+function plusLoad() { const k = PLUS_KEY + "_" + MORNING_PROFILE; if (_plusCache.k !== k) { let v = []; try { v = JSON.parse(localStorage.getItem(k) || "[]") || []; } catch (e) {} _plusCache = { k, v: Array.isArray(v) ? v : [] }; } return _plusCache.v; }
+function plusSave() { try { localStorage.setItem(_plusCache.k, JSON.stringify(_plusCache.v.slice(0, PLUS_MAX))); } catch (e) { console.warn("[plus] save failed", e); } }
+const _plusKey = r => [resolveNorm(r.player || ""), r.stat, r.ou, r.gameDateIso || r.gameDate].join("|");
+function _plusBest(r) { let best = null; (r.sources || []).forEach(x => { const o = parseInt(x.prop && x.prop.odds, 10); if (!isNaN(o) && (best == null || o > best.odds)) best = { odds: o, book: _mBookName((x.prop && x.prop.book) || "") || "" }; }); return best; }
+function plusLog(misses) {
+  const today = localYMD(new Date()), log = plusLoad(), have = new Set(log.map(_plusKey)); let n = 0;
+  (misses || []).forEach(r => { if (r.gate !== "proj" || !r.gameDateIso || r.gameDateIso < today || have.has(_plusKey(r)) || _mRejected(r.player)) return;
+    const best = _plusBest(r); if (!best || !(best.odds > 0)) return;
+    const ln = Number(r.line), off = (r.sources || []).map(x => ({ src: x.src, p: Number(x.prop && x.prop.proj) })).filter(x => !isNaN(x.p) && (r.ou === "under" ? x.p > ln : x.p < ln)).map(x => ({ ...x, d: Math.abs(x.p - ln) })).sort((a, b) => b.d - a.d), w = off[0];
+    const evs = {}, projs = {}; (r.sources || []).forEach(x => { evs[x.src] = Number(x.prop.ev); projs[x.src] = Number(x.prop.proj); });
+    log.unshift({ id: Date.now() + Math.floor(Math.random() * 1e5), gameDate: r.gameDateIso, loggedAt: new Date().toISOString(), player: r.player, team: r.team || "", stat: r.stat, ou: r.ou, line: ln, odds: best.odds, book: best.book,
+      offSrc: w ? w.src : "", offBy: w ? +w.d.toFixed(2) : 0, offPct: w && ln ? +(w.d / ln * 100).toFixed(1) : 0, nOff: off.length, sourceEvs: evs, sourceProjs: projs, result: "pending", actual: null });
+    have.add(_plusKey(r)); n++; });
+  if (n) plusSave(); return n;
+}
+async function plusGrade() {
+  const today = localYMD(new Date()), cut = new Date(); cut.setDate(cut.getDate() - 2); const stale = localYMD(cut); let graded = 0;
+  for (const x of plusLoad().filter(y => y.result === "pending" && y.gameDate <= today)) {
+    try { const r = await gradeBet(x); if (r.ok) { x.result = r.result; x.actual = r.total != null ? r.total : null; graded++; } else if (x.gameDate < stale) { x.result = "void"; graded++; } } catch (e) {}
+  }
+  if (graded) plusSave(); return graded;
+}
+function plusDelete(id) { _plusCache.v = plusLoad().filter(x => String(x.id) !== String(id)); plusSave(); renderMorning(); }
+function plusHtml() {
+  const esc = _mEsc, fo = o => o == null ? "" : (o > 0 ? "+" + o : String(o)), log = plusLoad().filter(x => _mNameHit(x.player));
+  const td = (t, a, st) => `<td style="padding:5px 9px;text-align:${a || "left"};white-space:nowrap;${st || ""}">${t}</td>`;
+  const th = (t, span) => `<th${span ? ` colspan="${span}"` : ""} style="padding:6px 9px;font-size:10px;letter-spacing:.5px;text-transform:uppercase;text-align:center;color:#a8b0bb;white-space:nowrap;">${t}</th>`;
+  const add = (v, x) => { if (x.result === "hit") { v.w++; v.pl += _mSoloWin(x); } else if (x.result === "miss") { v.l++; v.pl -= 1; } };
+  const cell = v => { const n = v.w + v.l; if (!n) return `<td style="padding:5px 9px;text-align:center;color:#525a64;">\u2014</td><td style="padding:5px 9px;text-align:center;color:#525a64;">\u2014</td>`; const c = v.pl >= 0 ? "#4ade80" : "#f87171";
+    return `<td style="padding:5px 9px;text-align:center;white-space:nowrap;color:#fff;">${v.w}-${v.l} <span style="color:#a8b0bb;">${(v.w / n * 100).toFixed(0)}%</span></td><td style="padding:5px 9px;text-align:center;white-space:nowrap;color:${c};">${v.pl >= 0 ? "+" : ""}${v.pl.toFixed(2)}u <span style="opacity:.8;">${(v.pl / n * 100).toFixed(1)}%</span></td>`; };
+  const row = (label, set, total, note) => { const a = { w: 0, l: 0, pl: 0 }, o = { w: 0, l: 0, pl: 0 }, u = { w: 0, l: 0, pl: 0 }; set.forEach(x => { add(a, x); add(x.ou === "over" ? o : u, x); });
+    return `<tr style="border-top:1px solid #1a1d22;${total ? "background:#0a0d12;font-weight:800;" : ""}"><td style="padding:5px 10px;font-weight:800;color:#fff;white-space:nowrap;">${label} <span style="color:#a8b0bb;font-weight:600;">${note != null ? note : set.length}</span></td>${cell(a)}${cell(o)}${cell(u)}</tr>`; };
+  const table = (first, rows) => `<div style="overflow-x:auto;"><table style="border-collapse:collapse;min-width:620px;font-size:12px;"><thead><tr>${th(first)}${th("All", 2)}${th('<span style="color:#fb923c;">Over</span>', 2)}${th('<span style="color:#38bdf8;">Under</span>', 2)}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  const head = t => `<div style="font-size:12px;font-weight:800;color:#4ade80;margin:16px 0 4px;">${t}</div>`;
+  const intro = `<div style="font-size:11px;color:#a8b0bb;margin-bottom:8px;">Near misses that passed every gate except <b style="color:#fbbf24;">PROJ SIDE</b> (a projection sits on the other side of the line) and are quoted at <b style="color:#4ade80;">plus money</b>. <b style="color:#fff;">Tracked only</b>: 1u flat at the best plus price in your files, never carded, sent or put in the Tracker. Graded by GRADE PENDING. "Past" is how far the worst projection sits beyond the line.</div>`;
+  if (!log.length) return intro + `<div style="font-size:12px;color:#525a64;padding:8px 0;">Nothing tracked yet. A plus-money PROJ SIDE near miss lands here on its own the next time the board runs.</div>`;
+  const done = log.filter(x => x.result === "hit" || x.result === "miss").length;
+  const offRows = PLUS_OFF.map(([l, lo, hi]) => row(l, log.filter(x => x.offPct >= lo && x.offPct < hi))).join("") + row("All", log, true);
+  const nRows = [1, 2, 3].map(n => ({ n, set: log.filter(x => (n === 3 ? x.nOff >= 3 : x.nOff === n)) })).filter(x => x.set.length).map(x => row(`${x.n}${x.n === 3 ? "+" : ""} source${x.n > 1 ? "s" : ""} off`, x.set)).join("");
+  const statRows = [...new Set(log.map(x => x.stat))].map(st => row(st, log.filter(x => x.stat === st))).join("");
+  const priceRows = [["+100 to +119", 100, 120], ["+120 to +149", 120, 150], ["+150 and up", 150, Infinity]].map(([l, lo, hi]) => row(l, log.filter(x => x.odds >= lo && x.odds < hi))).join("");
+  const resC = { hit: "#4ade80", miss: "#f87171", void: "#a8b0bb", pending: "#fbbf24" }, sideC = ou => ou === "over" ? "#f87171" : "#4ade80", offC = p2 => p2 <= 5 ? "#4ade80" : p2 <= 12 ? "#fbbf24" : "#f87171";
+  const logHtml = `<div style="overflow-x:auto;margin-top:8px;"><table style="border-collapse:collapse;font-size:12px;min-width:620px;"><thead><tr>${["Date", "Player", "Market", "Side", "Line", "Price", "Worst projection", "Result", ""].map(t => th(t)).join("")}</tr></thead><tbody>${log.slice(0, 200).map(x =>
+    `<tr style="border-top:1px solid #1a1d22;">${td((x.gameDate || "").slice(5), "center", "color:#a8b0bb;")}${td(`<b style="color:#fff;">${esc(displayPlayerName(x.player))}</b> <span style="color:#a8b0bb;">${esc(x.team || "")}</span>`)}${td(x.stat, "center", "color:#fff;font-weight:800;")}${td(x.ou.toUpperCase(), "center", `color:${sideC(x.ou)};font-weight:800;`)}${td(x.line, "center", "color:#fff;")}${td(`<b style="color:#4ade80;">${fo(x.odds)}</b>${x.book ? ` <span style="color:#a8b0bb;">${esc(x.book)}</span>` : ""}`)}${td(x.offSrc ? `<span style="color:${offC(x.offPct)};font-weight:800;">${esc(_mSrc(x.offSrc).label)} ${x.sourceProjs && x.sourceProjs[x.offSrc] != null ? Number(x.sourceProjs[x.offSrc]).toFixed(1) : ""} \u00b7 ${Number(x.offBy).toFixed(1)} past (${Number(x.offPct).toFixed(0)}%)</span>${x.nOff > 1 ? ` <span style="color:#a8b0bb;">${x.nOff} off</span>` : ""}` : "")}${td(`<b style="color:${resC[x.result] || "#fff"};">${String(x.result).toUpperCase()}</b>${x.actual != null ? ` <span style="color:#a8b0bb;">(${x.actual})</span>` : ""}`, "center")}${td(`<button onclick="plusDelete('${x.id}')" title="Delete" style="background:transparent;border:none;color:#f87171;cursor:pointer;">\u2715</button>`, "center")}</tr>`).join("")}</tbody></table></div>`;
+  return intro + head(`PLUS MONEY RECORD \u00b7 ${done} graded \u00b7 ${log.filter(x => x.result === "pending").length} open`) + table("How far past the line", offRows) + (nRows ? head("BY HOW MANY SOURCES ARE ON THE OTHER SIDE") + table("Sources off", nRows) : "") + head("BY PRICE") + table("Price", priceRows) + head("BY MARKET") + table("Market", statRows) + head("EVERY TRACKED LINE") + logHtml;
 }
 // ── EXTRA MARKETS (tracked only) ────────────────────────────────────────────
 // PR / PA / RA / STL / BLK / SB / TOV from the CSV uploads, through the exact same ensemble gates as the real picks (4 of 4, 3 at 7%+, worst ≥ 0,
