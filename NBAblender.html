@@ -26186,8 +26186,11 @@ function _resolveInitials(ini, team, slot) {
   if (h.length > 1) { const st = h.filter(e => e.starter); if (st.length === 1) h = st; }
   return h.length === 1 ? h[0].name : null;
 }
+// A game header that arrives in pieces ("ATL" / "vs" / "CHA" on three lines, which is how the extension can read it) is put back on one line.
+function _tabsNorm(text) { return String(text || "").replace(/^([ \t]*[A-Z]{2,3})[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*(at|@|vs\.?)[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*([A-Z]{2,3})[ \t]*$/gm, "$1 $2 $3"); }
+function _tabsNickTeam(nick) { try { const n = String(nick || "").toLowerCase(), hit = Object.entries(TEAM_NAME_ALIASES).find(([nm]) => nm.toLowerCase().endsWith(n) && nm.length > n.length - 1 && n.length >= 4); return hit ? (normTeamAbbr(hit[1]) || hit[1]) : null; } catch (e) { return null; } }
 function parseTabsLineups(text) {
-  let txt = String(text || "");
+  let txt = _tabsNorm(text);
   const alls = txt.search(/^\s*All lineups\s*$/m); if (alls >= 0) txt = txt.slice(alls);   // skip the "Starting spots to watch" summary above the real list
   const lines = txt.split("\n").map(l => l.trim()).filter(Boolean);
   const teams = {}, players = {};
@@ -26220,7 +26223,8 @@ function parseTabsLineups(text) {
     if (_nickOk && /^(?:·|•|◷)?\s*(?:·\s*)?(Projected|Confirmed)\b/i.test(lines[idx + 1] || "") || (_nickOk && lines[idx + 1] === "·" && /^(Projected|Confirmed)/i.test(lines[idx + 2] || ""))) {
       const nick = line.toLowerCase();
       const byName = game.find(c => Object.entries(TEAM_NAME_ALIASES).some(([n, ab]) => (normTeamAbbr(ab) || ab) === c && n.toLowerCase().endsWith(nick)));
-      team = byName || game[Math.min(teamIdx, 1)]; teamIdx++;
+      const own = byName ? null : _tabsNickTeam(nick);   // a team that is NOT in the game above it (its own game header was not read): filed under its own name, never under the wrong game
+      team = byName || (own && !game.includes(own) ? own : game[Math.min(teamIdx, 1)]); teamIdx++;
       teams[team] = teams[team] || { starters: [], q: {}, out: [], gtd: [], time: gameTime }; news = false; pos = null; continue;
     }
     if (!pos && /^[A-Z]{2,3}$/.test(line) && !POSS.has(line) && game.includes(normTeamAbbr(line) || line)) { team = normTeamAbbr(line) || line; teams[team] = teams[team] || { starters: [], q: {}, out: [], gtd: [], time: gameTime }; news = false; pos = null; continue; }
@@ -26345,6 +26349,8 @@ function _lineupViews() {
       if (Object.keys(m).length) views.push({ key: "Saber", teams: m });
     }
   } catch (e) {}
+  // games already under way are out of the lineup check everywhere (panel, picture, Discord, conflicts): nothing left to decide on them
+  try { const sl = _lineupGamesLoad() || [], gone = new Set(); sl.forEach(g => { if (g.at && Date.now() > g.at + MORNING_TIP_DELAY_MIN * 60000) { gone.add(g.away); gone.add(g.home); } }); if (gone.size) views.forEach(v => gone.forEach(t => { delete v.teams[t]; })); } catch (e) {}
   return views;
 }
 // → { byPlayer: Map(resolveNorm → reason), list: [{team, text, name}], compared: [teams], noOpinion: [teams], sources: [keys] }
@@ -26958,9 +26964,10 @@ const RW_LINEUPS_RAW_KEY = "nba_rw_lineups_raw";
 try { ["nba_rw_lineups_raw", "nba_tabs_lineups_raw", "nba_rw_news_feed_v1"].forEach(k => localStorage.removeItem(k)); } catch (e) {}
 function _importLineupSrc(src, text) {
   const rep = [];
+  if (src === "Tabs") text = _tabsNorm(text);
   const sizes = o => Object.values(o.teams).map(t => t.starters.length);
   const games = src === "Tabs" ? new Set((String(text).replace(/^[\s\S]*?^\s*All lineups\s*$/m, "").match(/^\s*[A-Z]{2,3}\s+(?:at|@|vs\.?)\s+[A-Z]{2,3}\s*$/gm) || []).map(x => x.trim())).size : (String(text).match(/^\s*\*?\s*\d{1,2}:\d{2}\s*[AP]M/gim) || []).length;
-  const okAll = o => Object.keys(o.teams).length > 0 && sizes(o).every(n => n === 5) && (!games || Object.keys(o.teams).length === games * 2);
+  const okAll = o => Object.keys(o.teams).length > 0 && sizes(o).every(n => n === 5) && (!games || Object.keys(o.teams).length >= games * 2);
   const fail = (o, what) => rep.push({ bad: true, text: `${src} NOT saved: ${Object.keys(o.teams).length} teams read${games ? ` (the page has ${games} games = ${games * 2} teams)` : ""}, starters per team ${sizes(o).join("/") || "none"}${o.dropped && o.dropped.length ? " \u00b7 skipped: " + o.dropped.join(", ") : ""}${src === "Tabs" && !Object.keys(o.teams).length ? " \u00b7 no \"BOS at DET\" game headers found" + (games ? "" : " in the paste") : ""}${Object.keys(o.teams).length && games && Object.keys(o.teams).length !== games * 2 ? " \u00b7 missing: " + _missingTeams(o, text, src) : ""} — re-copy ${what}` });
   if (src === "RG") { const d = parseRgLineups(text); if (okAll(d)) { try { localStorage.setItem(RG_LINEUPS_KEY, JSON.stringify(d)); } catch (e) {} rep.push({ text: `RG: ${Object.keys(d.teams).length} teams, 5 starters each` }); } else fail(d, "the whole RotoGrinders lineups page"); }
   if (src === "Tabs") { const d = parseTabsLineups(text); if (okAll(d)) { try { localStorage.setItem(TABS_LINEUPS_KEY, JSON.stringify(d)); sessionStorage.setItem("nba_tabs_lineups_raw", text.slice(0, 400000)); } catch (e) {} rep.push({ text: `Tabs: ${Object.keys(d.teams).length} teams, 5 starters each` + (d.unresolvedTeams && d.unresolvedTeams.length ? "" : ", every name matched") }); if (d.unresolvedTeams && d.unresolvedTeams.length) rep.push({ bad: true, text: `Tabs ${d.unresolvedTeams.join(", ")} printed starters as initials that could not be matched (${d.unresolvedNames.slice(0, 6).join("; ")}) \u2014 parse RG or RW and they resolve automatically` }); } else fail(d, "the whole Tabs Lineups page"); }
