@@ -88,7 +88,7 @@ td.l,th.l{text-align:left;}
 <div id="header">
   <h1>SB <span>TRACKER</span></h1>
   <div class="sub">Straight Bettin NBA projections · results &amp; deep dives</div>
-  <span class="sub" style="border:1px solid #1e40af;border-radius:6px;padding:2px 8px;color:#7dd3fc;">v4</span>
+  <span class="sub" style="border:1px solid #1e40af;border-radius:6px;padding:2px 8px;color:#7dd3fc;">v6</span>
   <div class="right">
     <span id="hdr-count" class="sub"></span>
     <button class="btn primary" id="grade-btn" onclick="gradePending()">GRADE PENDING</button>
@@ -122,8 +122,35 @@ const F = { from:"", to:"", market:"", side:"", book:"", team:"", game:"", statu
 const sortState = {};         // tableId -> {k, dir}
 let picksLimit = 300;
 
-function load(){ try{ picks = JSON.parse(localStorage.getItem(LS_KEY)) || []; }catch{ picks = []; } }
-function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(picks)); }catch(e){ toast("Save failed: "+e.message); } updateHeader(); }
+// Storage: IndexedDB (room for many seasons). localStorage only holds ~5 MB, so it's just the fallback
+// and the place older versions saved to — anything found there is moved across on first load.
+const DB_NAME = "sb_tracker_db";
+let storeKind = "idb";
+function idbOpen(){ return new Promise((res,rej)=>{ let r; try{ r=indexedDB.open(DB_NAME,1); }catch(e){ return rej(e); } r.onupgradeneeded=()=>r.result.createObjectStore("kv"); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); r.onblocked=()=>rej(new Error("blocked")); }); }
+async function idbGet(k){ const db=await idbOpen(); return new Promise((res,rej)=>{ const q=db.transaction("kv").objectStore("kv").get(k); q.onsuccess=()=>res(q.result); q.onerror=()=>rej(q.error); }); }
+async function idbSet(k,v){ const db=await idbOpen(); return new Promise((res,rej)=>{ const t=db.transaction("kv","readwrite"); t.objectStore("kv").put(v,k); t.oncomplete=()=>res(); t.onerror=()=>rej(t.error); t.onabort=()=>rej(t.error||new Error("write aborted")); }); }
+function saveError(msg){ let b=document.getElementById("save-err"); if(!b){ b=document.createElement("div"); b.id="save-err"; b.style.cssText="background:#7f1d1d;color:#fff;padding:10px 32px;font-size:13px;font-weight:600;"; document.getElementById("tabs").after(b); } b.textContent = msg ? "⚠ Not saved: "+msg+" — your latest changes are only on screen. Go to DATA → Export backup now so nothing is lost." : ""; b.style.display = msg?"block":"none"; }
+async function load(){
+  let legacy = []; try{ legacy = JSON.parse(localStorage.getItem(LS_KEY)) || []; }catch{}
+  try{
+    const v = await idbGet("data");
+    picks = Array.isArray(v) ? v : [];
+    if(legacy.length){   // move data saved by an older version
+      const key = x => x.id || [x.date,x.player,x.market,x.side,x.line].join("|");
+      const have = new Set(picks.map(key));
+      for(const x of legacy) if(!have.has(key(x))) picks.push(x);
+      await idbSet("data", picks); localStorage.removeItem(LS_KEY);
+    }
+    if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{});
+  }catch(e){ storeKind = "local"; picks = legacy; }
+}
+let _saveChain = Promise.resolve();
+function save(){
+  updateHeader();
+  if(storeKind==="local"){ try{ localStorage.setItem(LS_KEY, JSON.stringify(picks)); saveError(""); }catch(e){ saveError("this browser's storage is full"); } return; }
+  const snap = picks.slice();
+  _saveChain = _saveChain.then(()=>idbSet("data", snap)).then(()=>saveError(""), e=>saveError((e&&e.name==="QuotaExceededError")?"this browser's storage is full":"the browser refused the write ("+((e&&e.message)||e)+")"));
+}
 function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function toast(msg){ const t=document.getElementById("toast"); t.textContent=msg; t.style.opacity=1; clearTimeout(toast._t); toast._t=setTimeout(()=>t.style.opacity=0,2200); }
 function norm(s){ return String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/\b(jr|sr|ii|iii|iv|v)\b\.?/g,"").replace(/[^a-z]/g,""); }
@@ -196,12 +223,14 @@ function onParse(){
   const raw = document.getElementById("paste").value;
   parsed = parsePaste(raw);
   if(!parsed.date) parsed.date = todayISO(), parsed.dateGuessed = true;
+  // Slate date found and rows read → save straight away. Only stop for a look when the date had to be guessed.
+  if(parsed.rows.length && !parsed.dateGuessed){ saveParsed(); return; }
   renderImport(true);
 }
 function saveParsed(){
   if(!parsed || !parsed.rows.length) return;
-  const date = document.getElementById("imp-date").value || parsed.date;
-  const replace = document.getElementById("imp-replace").checked;
+  const date = document.getElementById("imp-date")?.value || parsed.date;
+  const replace = !!(document.getElementById("imp-replace")?.checked || document.getElementById("imp-replace-top")?.checked);
   const idx = new Map(picks.map((p,i)=>[pickKey(p),i]));
   let added=0, updated=0, skipped=0;
   for(const r of parsed.rows){
@@ -215,7 +244,8 @@ function saveParsed(){
   save();
   parsed = null;
   document.getElementById("paste").value = "";
-  toast(`Saved ${added} new` + (updated?`, ${updated} updated`:"") + (skipped?`, ${skipped} already tracked`:""));
+  const msg = `Saved ${added} new` + (updated?`, ${updated} updated`:"") + (skipped?`, ${skipped} already tracked`:"") + ` for ${fmtDate(date)}`;
+  toast(msg); window._lastSave = msg;
   renderImport();
 }
 
@@ -459,8 +489,12 @@ function renderImport(keepText){
       <h3>Paste the projections page <small>Open the Straight Bettin NBA projections page, select all, copy, paste here.</small></h3>
       <textarea id="paste" placeholder="Paste the whole page — header junk is ignored, only the table rows are read."></textarea>
       <div class="row" style="margin-top:10px;">
-        <button class="btn primary" onclick="onParse()">PARSE</button>
-        <span class="muted">Set “Min difference” on their site to whatever threshold you want tracked before copying — everything in the table is saved.</span>
+        <button class="btn primary" onclick="onParse()">PARSE &amp; SAVE</button>
+        <label class="chk" style="display:flex;gap:6px;align-items:center;font-size:12px;color:#d4dae3;cursor:pointer;" title="By default the first version you saved for a player/market is kept (the line you could have bet). Tick to replace those with this paste."><input type="checkbox" id="imp-replace-top"> overwrite picks already saved for that date</label>
+        ${window._lastSave?`<span class="pos" style="font-size:12px;font-weight:700;">✓ ${esc(window._lastSave)}</span>`:""}
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <span class="muted">Picks save the moment you hit the button — no second step. Set “Min difference” on their site to whatever threshold you want tracked before copying — everything in the table is saved.</span>
       </div>
     </div>
     ${preview}
@@ -666,7 +700,7 @@ function renderData(){
   const kb = (new Blob([JSON.stringify(picks)]).size/1024).toFixed(0);
   document.getElementById("tab-data").innerHTML = `
     <div class="card"><h3>Backup &amp; restore <small>${picks.length.toLocaleString()} picks · ${kb} KB stored in this browser</small></h3>
-      <div class="muted" style="margin-bottom:12px;">Everything lives in this browser's local storage. Export a backup now and then, and use it to move your history to another device — importing merges, it never wipes.</div>
+      <div class="muted" style="margin-bottom:12px;" id="store-info">Everything lives in this browser (${storeKind==="idb"?"large on-device database":"basic storage, about 5 MB — this browser blocked the larger database"}). Export a backup now and then, and use it to move your history to another device — importing merges, it never wipes.</div>
       <div class="row">
         <button class="btn primary" onclick="exportJSON()">Export backup (JSON)</button>
         <button class="btn" onclick="exportCSV(false)">Export all as CSV</button>
@@ -677,8 +711,7 @@ function renderData(){
       <div class="muted" style="margin-top:12px;">Grading pulls final box scores from ESPN's public scoreboard. A pick wins/loses on the line and side shown when you imported it; units assume 1u risked at the listed odds. A player ESPN marks as did-not-play, who finishes with 0 minutes, or who isn't listed in his team's final box score at all is voided as a DNP. Anything else it can't settle stays pending with the reason shown under PICKS → status “Needs review”.</div></div>`;
 }
 
-load();
-switchTab(picks.length ? "dash" : "import");
+load().then(()=>switchTab(picks.length ? "dash" : "import"));
 </script>
 </body>
 </html>

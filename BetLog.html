@@ -89,7 +89,7 @@ td.l,th.l{text-align:left;}
   <h1>BET <span>LOG</span></h1>
   <div class="sub">Type a prop, track the result · ROI, units, markets, over vs under</div>
   <div class="right">
-    <span class="sub" style="border:1px solid #1e40af;border-radius:6px;padding:2px 8px;color:#7dd3fc;">v4 · favs to win 1u · dogs risk 1u</span>
+    <span class="sub" style="border:1px solid #1e40af;border-radius:6px;padding:2px 8px;color:#7dd3fc;">v5 · favs to win 1u · dogs risk 1u</span>
     <span id="hdr-count" class="sub"></span>
     <button class="btn primary" id="grade-btn" onclick="gradePending()">GRADE PENDING</button>
   </div>
@@ -122,8 +122,35 @@ const sortState = {};
 let betsLimit = 300;
 let gradeLog = null;
 
-function load(){ try{ bets = JSON.parse(localStorage.getItem(LS_KEY)) || []; }catch{ bets = []; } }
-function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(bets)); }catch(e){ toast("Save failed: "+e.message); } updateHeader(); }
+// Storage: IndexedDB (room for many seasons). localStorage only holds ~5 MB, so it's just the fallback
+// and the place older versions saved to — anything found there is moved across on first load.
+const DB_NAME = "bet_log_db";
+let storeKind = "idb";
+function idbOpen(){ return new Promise((res,rej)=>{ let r; try{ r=indexedDB.open(DB_NAME,1); }catch(e){ return rej(e); } r.onupgradeneeded=()=>r.result.createObjectStore("kv"); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); r.onblocked=()=>rej(new Error("blocked")); }); }
+async function idbGet(k){ const db=await idbOpen(); return new Promise((res,rej)=>{ const q=db.transaction("kv").objectStore("kv").get(k); q.onsuccess=()=>res(q.result); q.onerror=()=>rej(q.error); }); }
+async function idbSet(k,v){ const db=await idbOpen(); return new Promise((res,rej)=>{ const t=db.transaction("kv","readwrite"); t.objectStore("kv").put(v,k); t.oncomplete=()=>res(); t.onerror=()=>rej(t.error); t.onabort=()=>rej(t.error||new Error("write aborted")); }); }
+function saveError(msg){ let b=document.getElementById("save-err"); if(!b){ b=document.createElement("div"); b.id="save-err"; b.style.cssText="background:#7f1d1d;color:#fff;padding:10px 32px;font-size:13px;font-weight:600;"; document.getElementById("tabs").after(b); } b.textContent = msg ? "⚠ Not saved: "+msg+" — your latest changes are only on screen. Go to DATA → Export backup now so nothing is lost." : ""; b.style.display = msg?"block":"none"; }
+async function load(){
+  let legacy = []; try{ legacy = JSON.parse(localStorage.getItem(LS_KEY)) || []; }catch{}
+  try{
+    const v = await idbGet("data");
+    bets = Array.isArray(v) ? v : [];
+    if(legacy.length){   // move data saved by an older version
+      const key = x => x.id || [x.date,x.player,x.market,x.side,x.line].join("|");
+      const have = new Set(bets.map(key));
+      for(const x of legacy) if(!have.has(key(x))) bets.push(x);
+      await idbSet("data", bets); localStorage.removeItem(LS_KEY);
+    }
+    if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{});
+  }catch(e){ storeKind = "local"; bets = legacy; }
+}
+let _saveChain = Promise.resolve();
+function save(){
+  updateHeader();
+  if(storeKind==="local"){ try{ localStorage.setItem(LS_KEY, JSON.stringify(bets)); saveError(""); }catch(e){ saveError("this browser's storage is full"); } return; }
+  const snap = bets.slice();
+  _saveChain = _saveChain.then(()=>idbSet("data", snap)).then(()=>saveError(""), e=>saveError((e&&e.name==="QuotaExceededError")?"this browser's storage is full":"the browser refused the write ("+((e&&e.message)||e)+")"));
+}
 function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function toast(msg){ const t=document.getElementById("toast"); t.textContent=msg; t.style.opacity=1; clearTimeout(toast._t); toast._t=setTimeout(()=>t.style.opacity=0,2400); }
 function clean(s){ return String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[.'’]/g,"").replace(/\b(jr|sr|ii|iii|iv)\b/g,"").replace(/[^a-z\s-]/g,"").trim(); }
@@ -621,7 +648,7 @@ function renderData(){
   const kb = (new Blob([JSON.stringify(bets)]).size/1024).toFixed(0);
   document.getElementById("tab-data").innerHTML = `
     <div class="card"><h3>Backup &amp; restore <small>${bets.length.toLocaleString()} bets · ${kb} KB stored in this browser</small></h3>
-      <div class="muted" style="margin-bottom:12px;">Everything lives in this browser's local storage. Export a backup now and then, and use it to move your history to another device — importing merges, it never wipes.</div>
+      <div class="muted" style="margin-bottom:12px;" id="store-info">Everything lives in this browser (${storeKind==="idb"?"large on-device database":"basic storage, about 5 MB — this browser blocked the larger database"}). Export a backup now and then, and use it to move your history to another device — importing merges, it never wipes.</div>
       <div class="row">
         <button class="btn primary" onclick="exportJSON()">Export backup (JSON)</button>
         <button class="btn" onclick="exportCSV(false)">Export all as CSV</button>
@@ -632,8 +659,7 @@ function renderData(){
       <div class="muted" style="margin-top:12px;">Grading pulls final NBA box scores from ESPN for the bet's date and finds the player by name. Over wins above the line, Under below, a tie is a push. A player who did not play or finished with 0 minutes is voided. Units: favorites (minus odds) are sized to win 1u, so -126 risks 1.26u to win 1u. Underdogs (plus odds) risk 1u, so +140 risks 1u to win 1.40u. A typed size like 2u scales both. ROI is units won ÷ units risked.</div></div>`;
 }
 
-load();
-switchTab(bets.length ? "dash" : "add");
+load().then(()=>switchTab(bets.length ? "dash" : "add"));
 </script>
 </body>
 </html>
