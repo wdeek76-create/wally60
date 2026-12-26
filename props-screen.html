@@ -623,6 +623,7 @@ body.am .tick{display:none!important}
 a.p{color:var(--text);text-decoration:none;border-color:rgba(34,197,94,.55)!important}
 /* tracker */
 .tk{border:1px solid var(--line2);border-radius:16px;background:linear-gradient(135deg,var(--bg2) 0%,var(--bg) 50%,var(--bg2) 100%);padding:12px;margin-bottom:10px;position:relative;overflow:hidden}
+.lateadd{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:9.5px;font-weight:900;letter-spacing:.4px;color:#fbbf24;background:rgba(251,191,36,.14);border:1px solid rgba(251,191,36,.5);vertical-align:middle}
 .tk.win{border-color:rgba(34,197,94,.8)!important;background:rgba(34,197,94,.12)!important}.tk.loss{border-color:rgba(255,92,92,.7)!important;background:rgba(255,92,92,.08)!important}.tk.void{opacity:.7}.tk.push{border-color:rgba(251,191,36,.5)}
 .tkh{display:flex;align-items:center;gap:10px}
 /* compact card (A) */
@@ -5830,6 +5831,9 @@ function clvRowHtml(t){
 function playedMin(r){ const per=Array.isArray(r?.stats)?r.stats:[]; const all=(per.find(x=>x.period==='all')||per[0]||{}).stats||{};
   const k=Object.keys(all).find(x=>/^(minutes|mins?|minutes_played|time_on_ice|toi)$/i.test(x)); if(!k) return null; const v=all[k];
   if(typeof v==='string' && v.includes(':')){ const [m,s2]=v.split(':').map(Number); return (m||0)+(s2||0)/60; } const n=Number(v); return isNaN(n)?null:n; }
+// Late add: tracked at 9am ET or later on the game's own day (the morning card is everything before 9)
+const etHourOf = ms => { try{ return Number(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'numeric',hourCycle:'h23'}).format(new Date(ms))); }catch(e){ return null; } };
+const isLateAdd = t => !!(t && t.trackedAt && t.start && dayKeyOf(new Date(t.trackedAt).toISOString())===dayKeyOf(t.start) && etHourOf(t.trackedAt)>=9);
 function gradeTracked(t){
   if(t.actual==null || !t.final) return null;
   if(t.side==='Yes'||t.side==='No'){ const yn=gradeYesNo(t); if(yn) return yn; }
@@ -6254,7 +6258,7 @@ function trackCardHtml(t){
   const liveA=Number(t.actual), liveL=Number(t.line), hasA=t.actual!=null && !isNaN(liveA) && !isNaN(liveL);
   const liveCls = t.final ? '' : !hasA ? '' : t.side==='over' ? (liveA>liveL?' win cashed':'') : t.side==='under' ? (liveA>liveL?' loss':'') : (t.side==='Yes' && liveA>0 ? ' win cashed' : '');
   return `<div class="tk tka ${t.result||''}${liveCls}${t.dnp?' dnp':''}${openMore?' more':''}">
-    <div class="tkh"${t.final?'':` data-open="${t.id}"`}>${hs}<div class="who"><div class="nm">${teamLogo?`<img class="tl" src="${esc(teamLogo)}" alt="">`:''}${esc(t.playerName)} ${res}</div><div class="bet">${betA}${bk?` <span class="dim">· ${esc(bk)}</span>`:''}${favDogPill}</div></div>
+    <div class="tkh"${t.final?'':` data-open="${t.id}"`}>${hs}<div class="who"><div class="nm">${teamLogo?`<img class="tl" src="${esc(teamLogo)}" alt="">`:''}${esc(t.playerName)} ${res}</div><div class="bet">${betA}${bk?` <span class="dim">· ${esc(bk)}</span>`:''}${favDogPill}${isLateAdd(t)?' <span class="lateadd">LATE ADD</span>':''}</div></div>
       <div class="tkpr"><b>${fmtAm(t.price)}</b><div>${whenA} · ${(()=>{ const ff=f || (loadSportCache(t.sportKey)?.fixtures||[]).find(x=>x.id===t.fixtureId); const al=ff?.away?.logo, hl=ff?.home?.logo; return al&&hl ? `<span class="tkvs"><img src="${esc(al)}" alt="${esc(t.away)}"><i>vs</i><img src="${esc(hl)}" alt="${esc(t.home)}"></span>` : `${esc(t.away)} vs ${esc(t.home)}`; })()}</div></div></div>
     ${progA}
     <div class="tkcs">${chipsA}<button class="tkmorebtn" onclick="event.stopPropagation();tkToggleMore('${t.id}',this)" aria-label="More">⋯</button></div>
@@ -6282,11 +6286,14 @@ setTimeout(tkSlimGraded, 4000); setInterval(tkSlimGraded, 5*60e3);
 const TK_VOID_H = 18;
 function tkVoidStale(){
   let ch=false; const now=Date.now();
-  tracked.forEach(t=>{ if(t.final || t.src==='sharp' || t.src==='matrix' || !t.start) return;
+  tracked.forEach(t=>{ if(t.final || t.src==='sharp' || t.src==='matrix') return;
+    // no game time at all (an old / hand-added bet): void once it was tracked 2+ days ago
+    if(!t.start){ if(t.fixtureId && t.trackedAt && now-t.trackedAt>48*3600e3){ t.result='void'; t.final=true; t.live=false; t.voided=true; t.gradedAt=now; ch=true; } return; }
     if(now-new Date(t.start).getTime() < TK_VOID_H*3600e3) return;
     // only after the tracker really tried: 3 refreshes where the feed answered for this game and still no grade
     // (opening the app the next afternoon no longer voids last night's bets before they get graded)
-    if((t.gradeTries||0) < 3) return;
+    // ...or, if the feed never answers for that game at all, once it's 36h+ old (it was staying open forever)
+    if((t.gradeTries||0) < 3 && now-new Date(t.start).getTime() < 36*3600e3) return;
     t.result='void'; t.final=true; t.live=false; t.voided=true; t.gradedAt=now; ch=true; });
   if(ch){ saveTracked(); if(viewMode==='tracker') renderTracker(); }
 }
@@ -6466,7 +6473,9 @@ function renderTracker(){
   const allRec=ttRecord(historyList.filter(t=>t.result));
   const off=ptOfficial(), trk=ttRecord(ptGraded()), miss=off.n-trk.n;
   const offHtml = `<div class="tkoff" id="tkoff" title="Tap to set the official all-time"><span>All-time <b>${ptOffTxt(off)}</b></span><span class="dim">Tracker ${trk.w}-${trk.l}${trk.p?'-'+trk.p:''} · ${trk.u>=0?'+':''}${trk.u.toFixed(2)}u · ${miss>0?`${miss} not tracked`:miss<0?`${-miss} more tracked`:'matches'}</span></div>`;
-  const historyHtml = offHtml + (historyList.length
+  const lateL=historyList.filter(t=>t.result && t.result!=='void' && isLateAdd(t));
+  const lateHtml = lateL.length ? (()=>{ const r=ttRecord(lateL); return `<div class="tkoff" style="margin-top:6px"><span><span class="lateadd" style="margin:0 6px 0 0">LATE ADDS</span><b>${r.w}-${r.l}${r.p?'-'+r.p:''} · ${r.u>=0?'+':''}${r.u.toFixed(2)}u</b></span><span class="dim">${r.roi!=null?`ROI ${r.roi>=0?'+':''}${r.roi.toFixed(1)}%`:''} · tracked after 9am ET game day</span></div>`; })() : '';
+  const historyHtml = offHtml + lateHtml + (historyList.length
     ? `<div class="tkdp${tkDpOpen?' open':''}"><div class="tkdph" id="tkdph"><span class="t3">${tkDpOpen?'▾':'▸'} Daily profit</span><span>${allRec.w}-${allRec.l}${allRec.p?'-'+allRec.p:''} <b class="${allRec.u>0?'pos':allRec.u<0?'neg':''}">${allRec.u>=0?'+':''}${allRec.u.toFixed(2)}u</b>${allRec.roi!=null?` <span class="dim">${allRec.roi>=0?'+':''}${allRec.roi.toFixed(1)}%</span>`:''}</span></div>${tkDpOpen?`<div class="tkhistbox">${tkHistoryByDay(historyList, bySport)}</div>`:''}</div>`
     : '');
   const hsc=view.querySelector('.tkhistbox')?.scrollTop||0;   // keep the history box's scroll across refreshes
