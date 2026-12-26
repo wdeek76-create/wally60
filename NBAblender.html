@@ -29275,10 +29275,16 @@ function _plusPrice(r) { try { const sorted = [...(r.sources || [])].sort((a, b)
     const anchor = (sorted[0].prop.ev || 0) >= MORNING_QUAL_EV ? sorted[0] : (sorted[1] || sorted[0]), fairProb = _mFairProb(anchor.prop.odds, anchor.prop.ev);
     const by = {}; (r.sources || []).forEach(({ prop }) => (Array.isArray(prop.csvBooks) && prop.csvBooks.length ? prop.csvBooks : [{ book: prop.book, odds: prop.odds }]).forEach(x => { const o = parseInt(x.odds, 10), bk = _mBookName(x.book || ""); if (!bk || isNaN(o)) return; if (by[bk] == null || o > by[bk]) by[bk] = o; }));
     return { fairOdds: fairProb != null ? probToAmerican(fairProb) : null, playTo: fairProb != null ? decimalToAmerican((1 + MORNING_QUAL_EV / 100) / fairProb) : null, lineBooks: Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([book, odds]) => ({ book, odds })) }; } catch (e) { return {}; } }
+// A tracked line with no play-to yet (tracked before the column existed, or its line has since left the files) gets one from what was stored
+// with it: the worst source edge that clears the bar, against the tracked price. Fills blanks only; the tracked price is never touched.
+function _plusFill(x) { try { if (x.playTo != null) return false; const d = oddsToDecimal(x.odds); if (!d) return false;
+    const evs = Object.values(x.sourceEvs || {}).map(Number).filter(v => !isNaN(v)).sort((a, b) => a - b); if (!evs.length) return false;
+    const ev = evs[0] >= MORNING_QUAL_EV ? evs[0] : (evs[1] != null ? evs[1] : evs[0]), fp = (1 + ev / 100) / d; if (!(fp > 0 && fp < 1)) return false;
+    x.fairOdds = probToAmerican(fp); x.playTo = decimalToAmerican((1 + MORNING_QUAL_EV / 100) / fp); if (!x.lineBooks || !x.lineBooks.length) x.lineBooks = x.book ? [{ book: x.book, odds: x.odds }] : []; return true; } catch (e) { return false; } }
 function plusLog(misses) {
   const today = localYMD(new Date()), log = plusLoad(), have = new Set(log.map(_plusKey)); let n = 0;
   (misses || []).forEach(r => { if (r.gate !== "proj" || !r.gameDateIso || r.gameDateIso < today || _mRejected(r.player)) return;
-    if (have.has(_plusKey(r))) { const old = log.find(x => x.result === "pending" && x.playTo === undefined && _plusKey(x) === _plusKey(r) && Number(x.line) === Number(r.line)); if (old) { const pp = _plusPrice(r); old.playTo = pp.playTo != null ? pp.playTo : null; old.fairOdds = pp.fairOdds != null ? pp.fairOdds : null; old.lineBooks = pp.lineBooks || []; n++; } return; }   // lines tracked before these columns existed get them filled in once; the tracked price is never touched
+    if (have.has(_plusKey(r))) { const old = log.find(x => x.result === "pending" && x.playTo == null && _plusKey(x) === _plusKey(r) && Number(x.line) === Number(r.line)); if (old) { const pp = _plusPrice(r); if (pp.playTo != null) { old.playTo = pp.playTo; old.fairOdds = pp.fairOdds != null ? pp.fairOdds : null; old.lineBooks = pp.lineBooks || []; n++; } } return; }   // lines tracked before these columns existed get them filled in once; the tracked price is never touched
     const best = _plusBest(r); if (!best || !(best.odds > 0)) return;
     const ln = Number(r.line), off = (r.sources || []).map(x => ({ src: x.src, p: Number(x.prop && x.prop.proj) })).filter(x => !isNaN(x.p) && (r.ou === "under" ? x.p > ln : x.p < ln)).map(x => ({ ...x, d: Math.abs(x.p - ln) })).sort((a, b) => b.d - a.d), w = off[0];
     const evs = {}, projs = {}; (r.sources || []).forEach(x => { evs[x.src] = Number(x.prop.ev); projs[x.src] = Number(x.prop.proj); });
@@ -29286,6 +29292,9 @@ function plusLog(misses) {
     log.unshift({ id: Date.now() + Math.floor(Math.random() * 1e5), gameDate: r.gameDateIso, loggedAt: new Date().toISOString(), player: r.player, team: r.team || "", game: r.game || "", stat: r.stat, ou: r.ou, line: ln, odds: best.odds, book: best.book,
       offSrc: w ? w.src : "", offBy: w ? +w.d.toFixed(2) : 0, offPct: w && ln ? +(w.d / ln * 100).toFixed(1) : 0, nOff: off.length, sourceEvs: evs, sourceProjs: projs, result: "pending", actual: null, ...(pp => ({ playTo: pp.playTo != null ? pp.playTo : null, fairOdds: pp.fairOdds != null ? pp.fairOdds : null, lineBooks: pp.lineBooks || [] }))(_plusPrice(r)) });
     have.add(_plusKey(r)); n++; });
+  log.forEach(x => { if (x.result === "pending" && _plusFill(x)) n++; });
+  // a pick logged with I BET IT before its play-to existed: the blank is filled (nothing else on the pick changes)
+  try { let ch = 0; log.forEach(x => { if (!x.logId || x.fairOdds == null) return; const m = morningBets.find(b => String(b.id) === String(x.logId)); if (m && m.plus && m.fairProb == null) { const fd = oddsToDecimal(x.fairOdds); if (fd) { m.fairProb = 1 / fd; m.fairOdds = x.fairOdds; ch++; } } }); if (ch) saveMorningBets(); } catch (e) {}
   // open lines tracked under the old, looser rule are dropped (never one already graded, or one you put in the Tracker)
   const keep = log.filter(x => x.result !== "pending" || x.trackerId || x.logId || plusOffOk(x.line, x.offBy)); if (keep.length !== log.length) { _plusCache.v = keep; n++; }
   if (n) plusSave(); return n;
