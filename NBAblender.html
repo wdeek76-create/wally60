@@ -28701,7 +28701,7 @@ function morningCleanOrphans() {
 function morningSetResult(id, res) { const b = morningBets.find(x => String(x.id) === String(id)); if (!b) return; b.result = res; if (res === "pending") b.actual = null; saveMorningBets(); renderMorning(); }
 async function morningGradePending(auto) {
   const pending = morningBets.filter(b => b.result === "pending");
-  if (!pending.length && !morningSolo.some(x => x.result === "pending") && !morningShadow.some(x => x.result === "pending") && !plusLoad().some(x => x.result === "pending")) { if (!auto) showToast("Nothing pending to grade"); return; }
+  if (!pending.length && !morningSolo.some(x => x.result === "pending") && !morningShadow.some(x => x.result === "pending") && !_plusPendingAny()) { if (!auto) showToast("Nothing pending to grade"); return; }
   const btn = document.getElementById("morning-grade-btn");
   if (btn) { btn.disabled = true; btn.textContent = "GRADING…"; }
   let graded = 0, waiting = 0; window._mGradeWhy = [];
@@ -29302,15 +29302,22 @@ function plusLog(misses) {
   const keep = log.filter(x => x.result !== "pending" || x.trackerId || x.logId || plusOffOk(x.line, x.offBy)); if (keep.length !== log.length) { _plusCache.v = keep; n++; }
   if (n) plusSave(); return n;
 }
+// Grades the open Plus Money lines of BOTH tabs (Morning and Tip Off), whichever tab is open: each tab keeps its own list, and before this only the
+// open tab's list was graded, and only when a real pick was also waiting. A line still ungraded 2 days after its game is voided.
 async function plusGrade() {
   const today = localYMD(new Date()), cut = new Date(); cut.setDate(cut.getDate() - 2); const stale = localYMD(cut); let graded = 0;
-  for (const x of plusLoad().filter(y => y.result === "pending" && y.gameDate <= today)) {
-    try { const r = await gradeBet(x); if (r.ok) { x.result = r.result; x.actual = r.total != null ? r.total : null; graded++; } else if (x.gameDate < stale) { x.result = "void"; graded++; } } catch (e) {}
+  for (const pr of Object.values(MORNING_PROFILES)) { const key = PLUS_KEY + "_" + pr.tag, cur = _plusCache.k === key; let list;
+    if (cur) list = _plusCache.v; else { try { list = JSON.parse(localStorage.getItem(key) || "[]") || []; } catch (e) { list = []; } }
+    if (!Array.isArray(list) || !list.length) continue; let g = 0;
+    for (const x of list.filter(y => y && y.result === "pending" && y.gameDate <= today)) {
+      try { const r = await gradeBet(x); if (r.ok) { x.result = r.result; x.actual = r.total != null ? r.total : null; g++; } else if (x.gameDate < stale) { x.result = "void"; g++; } else (window._plusWhy = window._plusWhy || []).push(`${x.player} ${x.stat}: ${r.reason || "not final"}`); } catch (e) {}
+    }
+    if (g) { try { localStorage.setItem(key, JSON.stringify(list.slice(0, PLUS_MAX))); } catch (e) { console.warn("[plus] save failed", e); } graded += g; }
   }
-  if (graded) plusSave(); return graded;
+  return graded;
 }
-// "I BET IT": logs ONE tracked line as a real pick of THIS tab (Morning or Tip Off, asked for), exactly like a pick logged by hand: it joins this
-// model's log and gets its Tracker bet under this model's tag, with its play-to. Only when the button is pressed. The price is asked once.
+function _plusPendingAny() { try { const today = localYMD(new Date()); return Object.values(MORNING_PROFILES).some(pr => { const key = PLUS_KEY + "_" + pr.tag; let l; try { l = _plusCache.k === key ? _plusCache.v : JSON.parse(localStorage.getItem(key) || "[]") || []; } catch (e) { l = []; } return l.some(x => x && x.result === "pending" && x.gameDate <= today); }); } catch (e) { return false; } }
+async function plusGradeNow() { window._plusWhy = []; showToast("Grading Plus Money\u2026"); let g = 0; try { g = await plusGrade(); } catch (e) { console.warn("[plus] grade", e); } const w = window._plusWhy || []; showToast(g ? `Graded ${g} Plus Money line${g === 1 ? "" : "s"}${w.length ? ` \u00b7 ${w.length} not final yet` : ""}` : w.length ? `Nothing final yet \u2014 ${w[0]}` : "Nothing open to grade"); renderMorning(); }
 // Makes ONE tracked line an official pick of this tab: a pick in this model's log AND its Tracker bet under this model's tag, linked to each other.
 // If a Tracker bet for the line already exists (the first I BET IT made one on its own) it is adopted, not duplicated. Returns the log pick.
 function _plusMakeOfficial(x, odds) {
@@ -29369,7 +29376,7 @@ function plusHtml() {
     return `<span style="display:inline-flex;gap:6px;flex-wrap:wrap;max-width:300px;">${l.map(b => `<span style="display:inline-flex;align-items:baseline;gap:5px;border:1px solid #262c36;background:#12161d;border-radius:6px;padding:2px 7px;font-family:'JetBrains Mono','Menlo',monospace;white-space:nowrap;"><span style="font-size:10px;color:#8b93a0;">${esc(b.book)}</span><b style="font-size:13px;color:${b.odds > 0 ? "#4ade80" : "#fff"};">${fo(b.odds)}</b></span>`).join("")}</span>`; };
   const logHtml = (hid ? `<div style="font-size:11px;color:#fbbf24;margin-top:4px;">Showing the games you picked \u00b7 ${hid} open line${hid === 1 ? "" : "s"} from other games hidden (still tracked)</div>` : "") + `<div style="overflow-x:auto;margin-top:8px;"><table style="border-collapse:collapse;font-size:12px;min-width:620px;"><thead><tr>${["Date", "Player", "Market", "Side", "Line", "Tracked at", "Books in range (best first)", "Play to", "Worst projection", "Result", "Tracker", ""].map(t => th(t)).join("")}</tr></thead><tbody>${shown.slice(0, 200).map(x =>
     `<tr style="border-top:1px solid #1a1d22;">${td((x.gameDate || "").slice(5), "center", "color:#a8b0bb;")}${td(`<b style="color:#fff;">${esc(displayPlayerName(x.player))}</b> <span style="color:#a8b0bb;">${esc(x.team || "")}</span>`)}${td(x.stat, "center", "color:#fff;font-weight:800;")}${td(x.ou.toUpperCase(), "center", `color:${sideC(x.ou)};font-weight:800;`)}${td(x.line, "center", "color:#fff;")}${td(`<b style="color:#4ade80;">${fo(x.odds)}</b>${x.book ? ` <span style="color:#a8b0bb;">${esc(x.book)}</span>` : ""}`)}${td(booksOf(x), "left", "white-space:normal;")}${td(x.playTo != null ? fo(x.playTo) : "\u2014", "center", "color:#fbbf24;font-weight:800;")}${td(x.offSrc ? `<span style="color:${offC(x.offPct, x)};font-weight:800;">${esc(_mSrc(x.offSrc).label)} ${x.sourceProjs && x.sourceProjs[x.offSrc] != null ? Number(x.sourceProjs[x.offSrc]).toFixed(1) : ""} \u00b7 ${Number(x.offBy).toFixed(2)} past</span>${x.nOff > 1 ? ` <span style="color:#a8b0bb;">${x.nOff} off</span>` : ""}` : "")}${td(`<b style="color:${resC[x.result] || "#fff"};">${String(x.result).toUpperCase()}</b>${x.actual != null ? ` <span style="color:#a8b0bb;">(${x.actual})</span>` : ""}`, "center")}${td(_plusOfficial(x) ? `<span title="In this tab's picks and in the Tracker" style="color:#4ade80;font-weight:800;font-size:11px;">\u2713 ${MORNING_PROFILE === "tipoff" ? "TIP OFF" : "MORNING"} PICK${x.betOdds != null ? " " + fo(x.betOdds) : ""}</span>` : x.result === "pending" ? `<button onclick="plusToTracker('${x.id}')" title="Only if you actually bet it: logs this line as a pick of this tab (Morning or Tip Off) and puts it in the Tracker" style="background:#22c55e1a;border:1px solid #22c55e;color:#4ade80;border-radius:6px;padding:3px 9px;font-size:10px;font-weight:800;cursor:pointer;font-family:inherit;">${x.trackerId || x.logId ? "LOG AS OFFICIAL PICK" : "I BET IT"}</button>` : (x.trackerId || x.logId) ? `<span style="color:#8b93a0;font-size:11px;">was bet ${x.betOdds != null ? fo(x.betOdds) : ""}</span>` : "", "center")}${td(`<button onclick="plusDelete('${x.id}')" title="Delete" style="background:transparent;border:none;color:#f87171;cursor:pointer;">\u2715</button>`, "center")}</tr>`).join("")}</tbody></table></div>`;
-  return intro + head(`PLUS MONEY RECORD \u00b7 ${done} graded \u00b7 ${log.filter(x => x.result === "pending").length} open`) + table("How far past the line", offRows) + (nRows ? head("BY HOW MANY SOURCES ARE ON THE OTHER SIDE") + table("Sources off", nRows) : "") + head("BY PRICE") + table("Price", priceRows) + head("BY MARKET") + table("Market", statRows) + head("EVERY TRACKED LINE") + logHtml;
+  return intro + head(`PLUS MONEY RECORD \u00b7 ${done} graded \u00b7 ${log.filter(x => x.result === "pending").length} open <button onclick="plusGradeNow()" title="Grade every open Plus Money line whose game is over (both tabs)" style="margin-left:10px;background:#22c55e;border:none;color:#04130a;border-radius:6px;padding:3px 10px;font-size:10px;font-weight:800;cursor:pointer;font-family:inherit;">GRADE PLUS MONEY</button>`) + table("How far past the line", offRows) + (nRows ? head("BY HOW MANY SOURCES ARE ON THE OTHER SIDE") + table("Sources off", nRows) : "") + head("BY PRICE") + table("Price", priceRows) + head("BY MARKET") + table("Market", statRows) + head("EVERY TRACKED LINE") + logHtml;
 }
 // ── EXTRA MARKETS (tracked only) ────────────────────────────────────────────
 // PR / PA / RA / STL / BLK / SB / TOV from the CSV uploads, through the exact same ensemble gates as the real picks (4 of 4, 3 at 7%+, worst ≥ 0,
@@ -29961,9 +29968,11 @@ async function autoGradeTick(force) {
   const mor = morningBets.filter(b => b.result === "pending" && _mGameOver(b)).length + morningSolo.filter(x => x.result === "pending" && _mGameOver({ gameDate: x.gameDate })).length;
   const solo = tabsSolo.filter(x => x.result === "pending" && _mGameOver(x)).length;
   let parked = 0; try { for (const pr of Object.values(MORNING_PROFILES)) { if (pr.tag === MORNING_TAG) continue; const st = _mProfState[pr.tag]; const L = k => { try { return JSON.parse(localStorage.getItem(k) || "[]") || []; } catch (e) { return []; } }; parked += ((st && st.morningBets) || L(pr.keys.bets)).filter(b => b && b.result === "pending" && _mGameOver(b)).length + ((st && st.morningSolo) || L(pr.keys.solo)).filter(x => x && x.result === "pending" && _mGameOver({ gameDate: x.gameDate })).length; } } catch (e) {}
-  if (!trk && !mor && !solo && !parked) return;
+  const plusOpen = _plusPendingAny();
+  if (!trk && !mor && !solo && !parked && !plusOpen) return;
   _autoGrading = true;
   try {
+    if (plusOpen && !mor) { try { if (await plusGrade()) { try { if (_mIsMorningTab()) renderMorning(); } catch (e) {} } } catch (e) { console.warn("[auto-grade plus]", e); } }   // Plus Money lines grade on their own, even when no real pick is waiting
     if (trk) await gradeAllPending(undefined, true);
     if (mor) await morningGradePending(true);
     if (solo) await tabsSoloGrade(true);
