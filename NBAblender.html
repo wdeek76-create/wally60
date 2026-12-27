@@ -11747,7 +11747,7 @@ function _copyOpenFiltered(kind, returnText) {
     // If any alt is at the same line as the headline, the alts row will own the play-to.
     // Otherwise the headline shows its own.
     const altsAtBestLine = remaining.some(p => (p.line ?? bet.line) === bestLine);
-    const _pt = (fair, ev) => { const v = playToOdds(fair, ev); return v != null && window._saltPtCents ? _centsWorse(v, window._saltPtCents) : v; };
+    const _pt = (fair, ev) => { const v = playToOdds(fair, ev); return v != null && window._saltPtCents ? _saltPt(v) : v; };
     const headlinePlayTo = altsAtBestLine ? null : _pt(best.fair, bet._ptEv || 5);
     const headlinePlayToStr = headlinePlayTo != null ? ` play to ${headlinePlayTo > 0 ? "+" + headlinePlayTo : headlinePlayTo}` : "";
 
@@ -28265,13 +28265,56 @@ const _bumpKey = r => resolveNorm(r.player || "") + "|" + String(r.stat || "").t
 const _bumpShut = r => _bumpFold.all !== _bumpFold.flip.includes(_bumpKey(r));
 function bumpFoldAll(shut) { _bumpFold = { all: !!shut, flip: [] }; _bumpFoldSave(); renderMorning(); }
 function bumpFoldOne(key) { const i = _bumpFold.flip.indexOf(key); if (i >= 0) _bumpFold.flip.splice(i, 1); else _bumpFold.flip.push(key); _bumpFoldSave(); renderMorning(); }
+// The headline bump for a pick, worked out the same way the strip does (solid samples first, then the worst case for the bet):
+// his number with everyone playing, his number with them off, at the same minutes.
+function _bumpMain(r) { try { const outs = _boxOutsFor(r); if (!outs.length) return null; const b = boxBump(r.player, outs, r.stat); if (!b) return null; const st = String(r.stat || "").toUpperCase(), k = resolveNorm(r.player), under = r.ou === "under";
+    const sets = b.sets.map(s => { const M = window._boxMin[k] || (r.expMin > 0 ? Number(r.expMin) : s.without.min); return { s, M, exp: s.without.per36[st] * M / 36, thin: _boxThin(s.without) }; }).filter(x => !isNaN(x.exp));
+    sets.sort((x, y) => (x.thin - y.thin) || (under ? y.exp - x.exp : x.exp - y.exp)); const x = sets[0]; if (!x) return null; const base = x.s.with.per36[st] * x.M / 36; if (isNaN(base)) return null;
+    return { base, exp: x.exp, d: x.exp - base, st, names: x.s.names || [] }; } catch (e) { return null; } }
 function _mBumpWrap(r) {
   const h = boxBumpRowHtml(r); if (!h) return ""; const key = _bumpKey(r).replace(/\\/g, "").replace(/'/g, "\\'"), shut = _bumpShut(r);
   const tog = `<span onclick="bumpFoldOne('${_mEsc(key)}')" title="${shut ? "Show this pick's bump" : "Hide this pick's bump"}" style="cursor:pointer;user-select:none;font-size:11px;font-weight:800;color:#7dd3fc;white-space:nowrap;">${shut ? "\u25b8 BUMP" : "\u25be hide"}</span>`;
   if (!shut) return `<div style="position:relative;">${h}<div style="position:absolute;top:4px;right:10px;">${tog}</div></div>`;
   const no = h.includes("BUMP SAYS NO"), yes = h.includes("STILL GOOD");
-  return `<div style="display:flex;align-items:center;gap:10px;padding:3px 16px;background:#0d1117;border-top:1px solid #1a1d22;">${tog}${no ? `<span style="font-size:11px;font-weight:800;color:#fdba74;">\u2717 BUMP SAYS NO</span>` : yes ? `<span style="font-size:11px;font-weight:800;color:#7dd3fc;">\u2713 STILL GOOD</span>` : ""}</div>`;
+  return `<div style="display:flex;align-items:center;gap:10px;padding:3px 16px;background:#0d1117;border-top:1px solid #1a1d22;">${tog}${no ? `<span style="font-size:11px;font-weight:800;color:#fdba74;">\u2717 BUMP SAYS NO</span>` : yes ? `<span style="font-size:11px;font-weight:800;color:#7dd3fc;">\u2713 STILL GOOD</span>` : ""}${(() => { const m = _bumpMain(r); if (!m) return ""; const flat = Math.abs(m.d) < 0.05, helps = r.ou === "under" ? m.d < 0 : m.d > 0, c = flat ? "#a8b0bb" : helps ? "#4ade80" : "#f87171";
+    return `<span title="${flat ? "No real change" : helps ? "Helps this bet" : "Hurts this bet"}: ${m.st} ${m.base.toFixed(1)} with everyone playing, ${m.exp.toFixed(1)} without ${_mEsc(m.names.join(" + "))}" style="white-space:nowrap;font:800 12px 'JetBrains Mono','Menlo',monospace;color:${c};">${flat ? "\u2192" : m.d > 0 ? "\u25b2" : "\u25bc"} ${m.d >= 0 ? "+" : "\u2212"}${Math.abs(m.d).toFixed(1)} ${m.st}</span><span style="white-space:nowrap;font:600 11px 'JetBrains Mono','Menlo',monospace;color:#8b93a0;">${m.base.toFixed(1)} \u2192 <span style="color:#e6edf5;">${m.exp.toFixed(1)}</span> \u00b7 line ${r.line}</span><span style="font-size:11px;color:#8b93a0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px;">w/o ${_mEsc(m.names.join(" + "))}</span>`; })()}</div>`;
 }
+// PLUS MONEY on the ensemble: the plus-money lines that stopped only because a projection is a touch on the wrong side of the line (the same
+// lines the PLUS MONEY tab tracks). Shown in their own section under the picks, laid out like the picks: books in range with their edge,
+// play-to, fair, worst edge, sources. NOT logged unless you press LOG (it asks the odds you got and makes it an official pick of this tab).
+// PROJ column: click its header to flip between the WORST, MIDDLE and BEST projection for the bet; click a number to copy it.
+let _plusProjMode = "worst"; try { const v = localStorage.getItem("nba_plus_projmode_v1"); if (v === "mid" || v === "best") _plusProjMode = v; } catch (e) {}
+function plusProjCycle() { _plusProjMode = _plusProjMode === "worst" ? "mid" : _plusProjMode === "mid" ? "best" : "worst"; try { localStorage.setItem("nba_plus_projmode_v1", _plusProjMode); } catch (e) {} renderMorning(); }
+function plusCopy(v) { copyTextToClipboard(String(v), () => showToast("Copied " + v), () => showToast("Copy blocked")); }
+function _plusRows(misses) { const today = localYMD(new Date()), out = [];
+  (misses || []).forEach(r => { try { if (r.gate !== "proj" || !r.gameDateIso || r.gameDateIso < today || _mRejected(r.player) || !_mGameSelOk({ team: r.team, game: r.game })) return;
+      const best = _plusBest(r); if (!best || !(best.odds > 0)) return; const ln = Number(r.line);
+      const ps = (r.sources || []).map(x => ({ src: x.src, p: Number(x.prop && x.prop.proj) })).filter(x => !isNaN(x.p)); if (!ps.length) return;
+      const wrong = ps.filter(x => r.ou === "under" ? x.p > ln : x.p < ln).map(x => Math.abs(x.p - ln)); if (wrong.length && !plusOffOk(ln, Math.max(...wrong))) return;
+      const pp = _plusPrice(r), evs = {}, projs = {}; (r.sources || []).forEach(x => { evs[x.src] = Number(x.prop.ev); projs[x.src] = Number(x.prop.proj); });
+      const fd = pp.fairOdds != null ? oddsToDecimal(pp.fairOdds) : null, ev = Object.values(evs).filter(v => !isNaN(v));
+      ps.sort((a, b) => r.ou === "under" ? b.p - a.p : a.p - b.p);   // worst for the bet first
+      out.push({ ...r, odds: best.odds, book: best.book, fairOdds: pp.fairOdds != null ? pp.fairOdds : null, fairProb: fd ? 1 / fd : null, lineBooks: pp.lineBooks || [], sourceEvs: evs, sourceProjs: projs, minEv: ev.length ? Math.min(...ev) : null, _projs: ps, _plus: true });
+    } catch (e) {} });
+  return out.sort((a, b) => (b.minEv == null ? -99 : b.minEv) - (a.minEv == null ? -99 : a.minEv)); }
+function plusLogRow(i) { try { const r = (window._plusEnsRows || [])[i]; if (!r) return; plusLog([r]); const x = plusLoad().find(y => _plusKey(y) === _plusKey(r) && Number(y.line) === Number(r.line)); if (!x) { showToast("Could not find this line in Plus Money"); return; } plusToTracker(x.id); } catch (e) { showToast("Could not log it: " + String(e && e.message || e).slice(0, 80)); } }
+function _mPlusSectionHtml(misses, statOk) { try {
+    const rows = _plusRows(misses).filter(r => statOk(r.stat) && _mNameHit(r.player)); window._plusEnsRows = rows; if (!rows.length) return "";
+    const th = (h, x) => `<th ${x || ""} style="padding:5px 7px;font-size:9px;color:#a8b0bb;text-align:left;letter-spacing:.5px;white-space:nowrap;">${h}</th>`, td = (v, st) => `<td style="padding:3px 7px;font-size:11px;color:#d4dae3;white-space:nowrap;line-height:1.2;${st || ""}">${v}</td>`;
+    const mode = _plusProjMode, lab = { worst: "WORST", mid: "MIDDLE", best: "BEST" }[mode], log = plusLoad();
+    const pick = r => { const a = r._projs; return mode === "worst" ? a[0] : mode === "best" ? a[a.length - 1] : a[Math.floor((a.length - 1) / 2)]; };
+    const projCell = r => { const x = pick(r), ln = Number(r.line), bad = r.ou === "under" ? x.p > ln : x.p < ln, d = x.p - ln, all = r._projs.map(y => `${_mSrc(y.src).label} ${y.p.toFixed(1)}`).join(" \u00b7 ");
+      return `<span style="display:inline-flex;align-items:baseline;gap:7px;"><span onclick="plusCopy('${x.p.toFixed(1)}')" title="Click to copy ${x.p.toFixed(1)}. All: ${all}" style="cursor:pointer;font:800 13px 'JetBrains Mono','Menlo',monospace;color:${bad ? "#f87171" : "#4ade80"};border-bottom:1px dotted #525a64;">${x.p.toFixed(1)}</span><span style="font-size:10px;font-weight:800;color:${_mSrc(x.src).color || "#a8b0bb"};">${_mSrc(x.src).label}</span><span title="${bad ? "on the wrong side of the line" : "on the bet's side of the line"}" style="font:600 10px 'JetBrains Mono','Menlo',monospace;color:${bad ? "#f87171" : "#8b93a0"};">${d >= 0 ? "+" : "\u2212"}${Math.abs(d).toFixed(1)} vs ${ln}</span><span onclick="plusCopy('${all.replace(/'/g, "")}')" title="Copy every source's projection: ${all}" style="cursor:pointer;font-size:11px;opacity:.75;">\ud83d\udccb</span></span>`; };
+    return `<div style="margin-top:14px;">${_mSecHeadHtml("PLUS MONEY", rows.length, "plus-money lines with a projection slightly on the wrong side. Not logged unless you press LOG.", "#4ade80")}
+      <div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;"><thead><tr>${["", "PLAYER", "BET", "BOOKS IN RANGE (BEST FIRST)", "PLAY TO", "FAIR", "WORST"].map(h => th(h)).join("")}${th(`PROJ: ${lab} \u21c4`, `onclick="plusProjCycle()" title="Click to flip between the worst, middle and best projection for the bet" `).replace('white-space:nowrap;"', 'white-space:nowrap;cursor:pointer;color:#7dd3fc;"')}${th("SOURCES")}</tr></thead><tbody>
+      ${rows.map((r, i) => { const x = log.find(y => _plusKey(y) === _plusKey(r) && Number(y.line) === Number(r.line)), off = !!(x && _plusOfficial(x));
+        return `<tr style="border-top:1px solid #1a1d22;">
+        ${td(`<span class="m-act" style="display:inline-flex;gap:6px;align-items:center;">${off ? `<span title="Logged: an official pick of this tab" style="font-size:13px;font-weight:900;color:#4ade80;">\u2713</span>${_mHammerBtn(r)}` : `<button onclick="plusLogRow(${i})" title="I bet it: log as an official pick of this tab (asks the odds you got)" style="background:#4ade8022;border:1px solid #4ade80;color:#4ade80;border-radius:4px;padding:1px 7px;font-size:10px;font-weight:800;cursor:pointer;line-height:1.5;">LOG</button>`}</span>`)}
+        ${td(_mPlayerCell(r.player, r.team))}${td(`<span style="font-weight:800;color:${r.ou === "over" ? "#4ade80" : "#f87171"};">${r.ou === "over" ? "O" : "U"} ${r.line}</span> <span style="color:#fff;font-weight:800;">${r.stat}</span>`)}
+        ${td(_mBooksCell(r), "white-space:normal;")}${td(morningPlayTo(r) || "\u2014", "color:#fff;font-weight:700;")}${td(r.fairOdds != null ? _mFmtOdds(r.fairOdds) : "\u2014")}
+        ${td(r.minEv != null ? `${r.minEv >= 0 ? "+" : ""}${r.minEv.toFixed(1)}%` : "\u2014")}${td(projCell(r))}${td(_mSrcHover(r))}
+      </tr>`; }).join("")}</tbody></table></div></div>`;
+  } catch (e) { console.warn("[plus] ensemble section", e); return ""; } }
 function _mBumpAllCtl(list) { try { const n = (list || []).filter(r => { try { return !!boxBumpRowHtml(r); } catch (e) { return false; } }).length; if (!n) return ""; const shut = (list || []).filter(r => { try { return !!boxBumpRowHtml(r) && _bumpShut(r); } catch (e) { return false; } }).length;
   const b = (t, on, fn) => `<button onclick="${fn}" style="background:${on ? "#38bdf822" : "transparent"};border:1px solid ${on ? "#38bdf8" : "#2a3038"};color:${on ? "#7dd3fc" : "#a8b0bb"};border-radius:6px;padding:3px 10px;font-size:10px;font-weight:800;cursor:pointer;font-family:inherit;">${t}</button>`;
   return `<div style="display:flex;align-items:center;gap:8px;margin:6px 0;font-size:11px;color:#8b93a0;"><span style="font-weight:800;letter-spacing:.5px;">BUMPS</span>${b("COLLAPSE ALL", shut === n, "bumpFoldAll(true)")}${b("OPEN ALL", shut === 0, "bumpFoldAll(false)")}<span>${n - shut} open \u00b7 ${shut} collapsed</span></div>`; } catch (e) { return ""; } }
@@ -29106,6 +29149,7 @@ function renderMorning() {
         ${td(_mSrcHover(r))}
       </tr>${(() => { const h = _mBumpWrap(r); return h ? `<tr><td colspan="8" style="padding:0;">${h}</td></tr>` : ""; })()}`; }).join("")}</tbody></table></div>` : (() => { const sp = _mB2bSplit(rows.concat(brows)); return (sp.bump.length ? _mBumpHeadHtml(sp.bump.length) + _mPickCardsHtml(sp.bump, base) + (sp.rest.length ? _mRestHeadHtml(sp.rest.length) : "") : "") + (sp.rest.length ? _mPickCardsHtml(sp.rest, base) : "") + (sp.b2b.length ? _mB2bHeadHtml(sp.b2b.length) + _mPickCardsHtml(sp.b2b, base) : ""); })()}`
       : (pbView ? `<div style="font-size:12px;color:#525a64;padding:8px 0;">No Prop Builder-only picks: every cleared pick has another book at its line.</div>` : `<div style="font-size:12px;color:#525a64;padding:8px 0;">Nothing has cleared yet. An ensemble pick needs all 4 sources (or 3 when the 4th has no row for that player), 3 at ${MORNING_QUAL_EV}%+ EV, the 4th not negative, every projection on the bet's side of the line, and a clean RW news check. Check NEAR MISSES for what's close.</div>`);
+    if (!pbView) viewBody += _mPlusSectionHtml(misses, statOk);
   } else if (morningView === "bumps") {
     viewBody = boxGamesViewHtml();
   } else if (morningView === "misses") {
@@ -30585,6 +30629,8 @@ function _saltOpenIds(skip) { try { return bets.filter(b => b.result === "pendin
 // Salt's text shows each play-to 10 cents WORSE than ours (ours -120 -> -130, +105 -> -105, +125 -> +115). Only the play-to printed in the
 // Salt message moves: the card, Nick, the Tracker and which books are listed all keep our own play-to.
 const SALT_PLAYTO_CENTS = 10;
+// Salt's play-to: ours, 10 cents worse, then rounded to the next 5 on the worse side (ours -129 -> -139 -> -140; +127 -> +117 -> +115).
+function _saltPt(am) { const w = _centsWorse(am, SALT_PLAYTO_CENTS); if (isNaN(w)) return w; const x = Math.floor(((w >= 100 ? w - 100 : w + 100) + 1e-9) / 5) * 5; return x >= 0 ? 100 + x : x - 100; }
 function _centsWorse(am, cents) { am = Number(am); if (!cents || isNaN(am)) return am; const x = (am >= 100 ? am - 100 : am + 100) - cents; return x >= 0 ? 100 + x : x - 100; }
 // The open props about to go to Salt, re-priced live. Returns the ones to leave off: the line was taken down, or the best price at any of our
 // books is now worse than Salt's play-to. A pick the feed has no price for at all cannot be judged and still goes. Only this tab's picks are re-priced.
@@ -30597,7 +30643,7 @@ async function _saltOutOfRange(ids) {
     pairs.forEach(({ id, m, b }) => { if (m.liveUnverified) return; const nm = displayPlayerName(m.player) + " " + (m.ou === "over" ? "o" : "u") + m.line + " " + m.stat;
       if (m.liveMissing) { out.push({ id, why: nm + " (line down)" }); return; }
       let ours = null; try { ours = b.fair != null ? playToOdds(b.fair, MORNING_QUAL_EV) : null; } catch (e) {} if (ours == null) ours = _mPlayToAm(m);   // the same play-to the message prints
-      if (ours == null) return; const pt = _centsWorse(ours, SALT_PLAYTO_CENTS);
+      if (ours == null) return; const pt = _saltPt(ours);
       const px = [Number(m.odds)].concat((m.altBooks || []).filter(a => a && a.odds != null && (a.line == null || Number(a.line) === Number(m.line))).map(a => Number(a.odds))).filter(v => !isNaN(v));
       const best = px.length ? Math.max(...px) : null; if (best != null && best < pt) out.push({ id, why: `${nm} (${best > 0 ? "+" : ""}${best}, play to ${pt > 0 ? "+" : ""}${pt})` }); });
   } catch (e) { console.warn("[salt] range check", e); }
