@@ -103,8 +103,45 @@
   const srcOf = name => { const m = String(name || "").split(/[\\/]/).pop().match(/^([A-Za-z0-9]+?)(?:PS)?-(?:MASTER-)?(NBA|NFL)\b/i); return m ? m[1].toUpperCase() : ""; };
   const mark = name => { lastFile = String(name || "").split(/[\\/]/).pop(); lastFileAt = Date.now(); const src = srcOf(name); try { const d = document.documentElement.dataset; if (src) { d.psExtSrc = src; d.psExtAt = String(Date.now()); } else delete d.psExtSrc; } catch (e) {} if (src) autofill(src); };
   const loaded = name => say({ type: "ps-upload", name: String(name || "") }, r => { if (r && r.src) { badge("Loaded: " + r.src + " " + r.sport); } });
-  document.addEventListener("change", e => { const t = e.target; if (t && t.type === "file" && t.files && t.files.length) { mark(t.files[0].name); loaded(t.files[0].name); } }, true);
-  document.addEventListener("drop", e => { const f = e.dataTransfer && e.dataTransfer.files; if (f && f.length) { mark(f[0].name); loaded(f[0].name); } }, true);
+  // SEVERAL FILES AT ONCE: pick or drop more than one projections file and they are loaded ONE AT A TIME, the way you would by hand. For each
+  // file the site's own upload runs, its "Map CSV columns" dialog opens, the name box gets the source (above) and Confirm is pressed; when the
+  // dialog has closed the next file goes in. A file that is not one of ours (no source in its name), or a dialog whose Confirm is not ready,
+  // waits for you: finish it and the rest follow. Nothing is simulated for you. The site's file box is switched to allow several files.
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const waitFor = (fn, ms) => new Promise(res => { const t0 = Date.now(); const iv = setInterval(() => { let v = null; try { v = fn(); } catch (e) {} if (v || Date.now() - t0 > ms) { clearInterval(iv); res(v || null); } }, 150); });
+  const confirmBtn = d => [...d.querySelectorAll("button")].find(b => /^\s*Confirm\s*$/i.test(b.textContent || ""));
+  const queue = []; let feeding = false;
+  function giveOne(it) {
+    const dt = new DataTransfer(); dt.items.add(it.file);
+    if (it.via === "drop") { const tg = it.target && it.target.isConnected ? it.target : document.body; tg.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt })); return true; }
+    const inp = it.target && it.target.isConnected ? it.target : document.querySelector('input[type="file"]'); if (!inp) return false;
+    inp.files = dt.files; inp.dispatchEvent(new Event("change", { bubbles: true })); return true;
+  }
+  async function feedAll() {
+    if (feeding) return; feeding = true; let n = 0, stopped = false;
+    try { while (queue.length) { const it = queue.shift(), left = queue.length; n++;
+        if (mapDialog() && !(await waitFor(() => !mapDialog(), 300000))) { stopped = true; break; }
+        badge(`Loading file ${n} of ${n + left}: ${it.file.name}`, true);
+        if (!giveOne(it)) { badge("Could not find the site's upload box \u2014 load the rest by hand", true); stopped = true; break; }
+        const d = await waitFor(mapDialog, 15000);
+        if (!d) { await sleep(1500); continue; }                                           // the site took it without asking
+        const src = srcOf(it.file.name); let pressed = false;
+        if (src) { await waitFor(() => { const el = projNameEl(d); return !el || el.value === src; }, 3000); const ok = await waitFor(() => { const b = confirmBtn(d); return b && !b.disabled ? b : null; }, 4000); if (ok && mapDialog() === d) { ok.click(); pressed = true; } }
+        if (!pressed) badge(`File ${n} of ${n + left}: ${it.file.name} \u2014 finish this one (name / columns) and press Confirm, the rest follow`, true);
+        if (!(await waitFor(() => !mapDialog(), 300000))) { stopped = true; break; }
+        await sleep(900);
+      }
+      if (stopped) { queue.length = 0; badge("Stopped loading the rest \u2014 the upload dialog stayed open", true); } else badge(`Loaded ${n} files \u2014 pick a Projection Set and run`);
+    } finally { feeding = false; }
+  }
+  const allowSeveral = () => { try { document.querySelectorAll('input[type="file"]:not([multiple])').forEach(i => { i.multiple = true; }); } catch (e) {} };
+  setInterval(allowSeveral, 1000); document.addEventListener("click", allowSeveral, true);
+  document.addEventListener("change", e => { const t = e.target; if (!(t && t.type === "file" && t.files && t.files.length)) return;
+    if (e.isTrusted && t.files.length > 1) { const fs = [...t.files]; e.stopImmediatePropagation(); e.preventDefault(); try { t.value = ""; } catch (x) {} fs.forEach(f => queue.push({ file: f, via: "input", target: t })); feedAll(); return; }
+    mark(t.files[0].name); loaded(t.files[0].name); }, true);
+  document.addEventListener("drop", e => { const f = e.dataTransfer && e.dataTransfer.files; if (!(f && f.length)) return;
+    if (e.isTrusted && f.length > 1) { const fs = [...f], tg = e.target; e.stopImmediatePropagation(); e.preventDefault(); fs.forEach(x => queue.push({ file: x, via: "drop", target: tg })); feedAll(); return; }
+    mark(f[0].name); loaded(f[0].name); }, true);
 
   // AUTO EXPORT: after you press "Run simulation", the site's own "Export to CSV" is pressed for you once the run has finished, so the sim
   // file is saved (and named from the Projection Set box, as above) without a second click. "Finished" = the results changed or a loading
