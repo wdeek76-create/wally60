@@ -66,10 +66,6 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 - **Sims folder**: sim exports are saved in `Sims` inside the labeled-files folder (Downloads/PropShop/Sims/RGSIM-NBA 2.31pm.csv).
 - **No export on a sim error**: if the page shows an error (alert / toast) after Run simulation, auto export does nothing, so the previous run's results are not saved as a new sim.
 
-## 3.7
-
-- **Several files at once on theprop.shop.** Pick more than one projections file in the site's upload box (it now allows several), or drag several onto the page. They are loaded one at a time: each one's "Map CSV columns" dialog opens, the name box gets the source (RG, STOK, SABER...) and Confirm is pressed for you, then the next file goes in. A file that is not one of the labeled ones, or a dialog whose Confirm is not ready, waits for you; finish it and the rest follow. You still pick the set and press Run simulation yourself.
-
 ## 3.6
 
 - UPDATE LINEUPS: each page is sent three ways (as a copy, as laid out, one piece of text per line) so the Blender can use whichever reads cleanly. Fixes Tabs coming back with 0 starters.
