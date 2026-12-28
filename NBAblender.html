@@ -30547,13 +30547,13 @@ const REMOTE_KEY = "nba_remote_tg_v1";   // { chat, on, offset }
 function getRemote() { try { return JSON.parse(localStorage.getItem(REMOTE_KEY) || "null") || null; } catch (e) { return null; } }
 function _remoteSave(r) { try { localStorage.setItem(REMOTE_KEY, JSON.stringify(r)); } catch (e) {} }
 let _remoteBusy = false; const _remoteTab = Math.random().toString(36).slice(2);
-const REMOTE_HELP = "/salt \u2014 send Tip Off to Salt\n/all \u2014 today's bets\n/status \u2014 live numbers\n/recap \u2014 what is graded today\n/backup \u2014 back up now";   // the short list (asked for); the rest still work and are listed by /more
+const REMOTE_HELP = "/menu \u2014 buttons: Live, Bets, Recap, Backup, Send to Salt";   // the short list (asked for); the rest still work and are listed by /more
 const REMOTE_MORE = "Add am for the Morning model.\n/nick \u2014 send to Nick\n/discord \u2014 Morning picks to Discord\n/avail \u2014 Avail post\n/sendrecap \u2014 post the Props Recap to Nick + Salt\n/recappic \u2014 Tip Off recap picture\n/grade \u2014 grade pending\n/range \u2014 check range\n/picks \u2014 open picks\n/loaded \u2014 what is loaded\n/off \u2014 stop the remote";
 async function _tg(method, body) { const salt = getSalt(); if (!salt || !salt.token) throw new Error("no Salt bot token"); const r = await fetch(`https://api.telegram.org/bot${salt.token}/${method}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }); const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) throw new Error(j.description || `Telegram said ${r.status}`); return j.result; }
 // The remote talks through the Salt bot (DM), or through the BACKUP bot when it was switched on for the backup channel.
 function _remoteTok() { try { const rm = getRemote(); if (rm && rm.bot === "backup") { const b = getTgb(); return b && b.token || null; } const s2 = getSalt(); return s2 && s2.token || null; } catch (e) { return null; } }
 async function _tgR(method, body) { const tok = _remoteTok(); if (!tok) throw new Error("no bot token"); const r = await fetch(`https://api.telegram.org/bot${tok}/${method}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }); const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) throw new Error(j.description || `Telegram said ${r.status}`); return j.result; }
-async function _remoteReply(text) { const rm = getRemote(); if (!rm || !rm.chat) return; try { await _tgR("sendMessage", { chat_id: rm.chat, text: String(text).slice(0, 3900), disable_web_page_preview: true }); } catch (e) { console.warn("[remote] reply", e); } }
+async function _remoteReply(text, markup) { const rm = getRemote(); if (!rm || !rm.chat) return; try { await _tgR("sendMessage", Object.assign({ chat_id: rm.chat, text: String(text).slice(0, 3900), disable_web_page_preview: true }, markup ? { reply_markup: markup } : {})); } catch (e) { console.warn("[remote] reply", e); } }
 async function morningSetRemote() {
   const salt = getSalt(); if (!salt || !salt.token) { showToast("Set up SALT first \u2014 the remote uses the same bot"); morningSetSalt(); return; }
   const cur = getRemote();
@@ -30587,11 +30587,21 @@ async function _remoteLiveRows(iso) { const sb = await (await fetch(`https://sit
         const t3 = sp("tpt"), fg = sp("fg"), ft = sp("ft"), dnp = a.didNotPlay === true;
         rows.push({ playerNorm: norm(name), displayName: name, dnp, state, status, stats: { min: dnp ? 0 : n("min"), pts: n("pts"), reb: n("reb"), ast: n("ast"), stl: n("stl"), blk: n("blk"), to: n("to"), fg3m: t3[0] || 0, fg3a: t3[1], fgm: fg[0], fga: fg[1], ftm: ft[0], fta: ft[1] } }); } } }
   return { rows, games }; }
+// /menu: buttons instead of typed commands (asked for). The looks are read-only; Send to Salt asks once more before it goes.
+const REMOTE_MENU = { inline_keyboard: [[{ text: "\ud83d\udcca Live", callback_data: "/status" }, { text: "\ud83d\udccb Bets", callback_data: "/all" }], [{ text: "\ud83c\udfc1 Recap", callback_data: "/recap" }, { text: "\u2601 Backup", callback_data: "/backup" }], [{ text: "\u2708 Send to Salt", callback_data: "saltask" }]] };
+async function _remoteButton(cq) { const data = String(cq.data || ""), msg = cq.message || {}; const ack = t => _tgR("answerCallbackQuery", Object.assign({ callback_query_id: cq.id }, t ? { text: t } : {})).catch(() => {});
+  const strip = () => _tgR("editMessageReplyMarkup", { chat_id: msg.chat.id, message_id: msg.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+  if (data === "saltask") { await ack(); return _remoteReply("Send Tip Off to Salt?", { inline_keyboard: [[{ text: "\u2708 Yes, send", callback_data: "saltgo" }, { text: "Cancel", callback_data: "saltno" }]] }); }
+  if (data === "saltno") { await ack("Cancelled"); await strip(); return; }
+  if (data === "saltgo") { await strip(); if (Date.now() / 1000 - (msg.date || 0) > 300) { await ack("Too old"); return _remoteReply("That confirm is over 5 minutes old, nothing was sent. Tap Send to Salt again."); } await ack("Sending\u2026"); return _remoteHandle("/salt"); }
+  if (["/status", "/all", "/recap", "/backup"].includes(data)) { await ack("Working\u2026"); return _remoteHandle(data); }
+  await ack(); }
 async function _remoteHandle(text) {
   const [cmdRaw, ...rest] = String(text || "").trim().split(/\s+/); const cmd = cmdRaw.toLowerCase().replace(/@\S+$/, ""), arg = rest[0];
   const d = localYMD(new Date());
   if (cmd === "/help" || cmd === "/start") return _remoteReply(REMOTE_HELP);
   if (cmd === "/more") return _remoteReply(REMOTE_MORE);
+  if (cmd === "/menu") return _remoteReply("NBA Blender \u00b7 Tip Off", REMOTE_MENU);
   if (cmd === "/off") { const rm = getRemote(); if (rm) _remoteSave({ ...rm, on: false }); renderMorning(); return _remoteReply("Remote OFF. Turn it back on from the page (SALT box \u2192 \ud83d\udcf1 REMOTE)."); }
   if (cmd === "/loaded") { const am = _mLogOf("morning").filter(b => b.result === "pending" && b.gameDate === d), tp = _mLogOf("tipoff").filter(b => b.result === "pending" && b.gameDate === d); const src = k => MORNING_SRC_KEYS.filter(x => (morningPs[x] || []).length).map(x => _mSrc(x).label).join("/") || "none"; return _remoteReply(`Tab: ${MORNING_TITLE_NICE}\nBoards loaded: ${src()}\nMorning open today: ${am.length} (${am.filter(b => b.nickOdds != null).length} to Nick, ${am.filter(b => b.discordSent).length} to Discord)\nTip Off open today: ${tp.length} (${tp.filter(b => b.nickOdds != null).length} to Nick)\nRW news: ${morningNewsLoadedAt() ? "loaded" : "NOT loaded"}\nAuto-grade: ${autoGradeOn() ? "on" : "off"}`); }
   if (cmd === "/picks") { const m = _remoteModel(arg); const open = morningBets.filter(b => b.result === "pending" && b.gameDate === d); return _remoteReply(`${m} \u2014 ${open.length} open today\n` + open.map(b => `${displayPlayerName(b.player)} ${b.ou === "over" ? "o" : "u"}${b.line} ${b.stat} ${_mFmtOdds(b.odds)} ${b.book || ""}${b.nickOdds != null ? " \u2713N" : ""}${b.discordSent ? " \u2713D" : ""}`).join("\n")); }
@@ -30621,10 +30631,11 @@ async function _remotePoll() {
   if (!_remoteLeader()) return;
   _remoteBusy = true;
   try {
-    const ups = await _tgR("getUpdates", { offset: rm.offset || 0, limit: 20, timeout: 0, allowed_updates: ["message", "channel_post"] });
+    const ups = await _tgR("getUpdates", { offset: rm.offset || 0, limit: 20, timeout: 0, allowed_updates: ["message", "channel_post", "callback_query"] });
     let offset = rm.offset || 0;
     for (const u of ups || []) {
       offset = u.update_id + 1;
+      if (u.callback_query) { const cq = u.callback_query; if (String(cq.message && cq.message.chat && cq.message.chat.id) !== String(rm.chat)) continue; _remoteSave({ ...getRemote(), offset }); try { await _remoteButton(cq); } catch (e) { await _remoteReply("error: " + (e && e.message || e)); } continue; }
       const msg = u.message || u.channel_post; if (!msg || !msg.text || String(msg.chat && msg.chat.id) !== String(rm.chat)) continue;   // a DM, or a post in the channel the remote was set up on
       if (!msg.text.startsWith("/")) continue;
       if (Date.now() / 1000 - (msg.date || 0) > 15 * 60) continue;   // a command older than 15 minutes (page was closed) is not run late
@@ -30634,7 +30645,7 @@ async function _remotePoll() {
   } catch (e) { console.warn("[remote] poll", e && e.message || e); }
   finally { _remoteBusy = false; }
 }
-setInterval(() => { try { _remotePoll(); } catch (e) {} }, 15000);
+setInterval(() => { try { _remotePoll(); } catch (e) {} }, 5000);
 setTimeout(() => { try { _remotePoll(); } catch (e) {} }, 8000);
 // ── TELEGRAM BACKUP ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 // The same file the Tracker's EXPORT makes (Tracker bets, both models' logs, today's boards; never a webhook or a bot token) is posted to
@@ -30719,7 +30730,7 @@ async function _tgbRemote(on) { const cfg = getTgb(); if (!cfg) return;
   if (!on) { const rm = getRemote(); if (rm) _remoteSave({ ...rm, on: false }); showToast("Remote commands in the channel: OFF"); renderMorning(); return; }
   try { const r = await fetch(`https://api.telegram.org/bot${cfg.token}/getChat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: cfg.chat }) }), j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) throw new Error(j.description || `Telegram said ${r.status}`);
     let offset = 0; try { const u = await fetch(`https://api.telegram.org/bot${cfg.token}/getUpdates?limit=100`), uj = await u.json(); (uj.result || []).forEach(x => { offset = Math.max(offset, x.update_id + 1); }); } catch (e) {}   // start after what is already there: old posts are never run
-    _remoteSave({ chat: String(j.result.id), on: true, offset, bot: "backup" }); showToast("Remote ON for the channel \u2014 post /status in it to try"); renderMorning(); await _remoteReply("NBA Blender remote connected \u2713\n\n" + REMOTE_HELP);
+    _remoteSave({ chat: String(j.result.id), on: true, offset, bot: "backup" }); showToast("Remote ON for the channel \u2014 post /status in it to try"); renderMorning(); await _remoteReply("NBA Blender remote connected \u2713", REMOTE_MENU);
   } catch (e) { showToast("Could not switch the remote on: " + String(e && e.message || e).slice(0, 140)); } }
 function morningSetSalt() {
   const cur = getSalt() || {};
