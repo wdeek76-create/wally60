@@ -2960,6 +2960,7 @@ async function gradeNhlRgSolo(manual) {
   if (_nhlRgGrading) return 0; _nhlRgGrading = true; let n = 0;
   try { n = await _nhlGradeShadowLog(nhlRgSoloLog); } finally { _nhlRgGrading = false; }
   if (n) { _nhlRgSoloSave(); if (currentTab === "rgsolo") renderNhlRgSolo(); }
+  try { await _nhlRgMaybePostRecap(); } catch (e) {}
   if (manual) showNhlToast(n ? `${n} RG Solo line${n === 1 ? "" : "s"} graded` : "Nothing new to grade");
   return n;
 }
@@ -3007,7 +3008,7 @@ async function sendNhlRgSoloNick(opts) {
     holder.innerHTML = await _buildNhlCard(picks, "nick", { rg: true });
     const h2c = await _ensureHtml2CanvasNhl();
     try { await Promise.all(["400 12px Sora", "800 22px Sora", "700 12px 'IBM Plex Mono'"].map(f => document.fonts.load(f))); await document.fonts.ready; } catch (e) {}
-    const canvas = await h2c(holder.firstElementChild, { backgroundColor: "#ffffff", scale: 2, logging: false, useCORS: true, allowTaint: false });
+    const canvas = await h2c(holder.firstElementChild, { backgroundColor: _nhlCardBgOf(holder.firstElementChild), scale: 2, logging: false, useCORS: true, allowTaint: false });
     const blob = await new Promise(res => canvas.toBlob(res, "image/png")); if (!blob) throw new Error("no image produced");
     if (btn) btn.textContent = "Posting…";
     await _nhlPostToDiscord(blob, "**RG Solo**", { url: _nhlNickHook(), role: _nhlNickRole() });
@@ -3036,6 +3037,54 @@ async function rescanNhlRgSolo() {
   renderNhlRgSolo();
   if (n) { const ok = nhlRgSoloLog.filter(y => y.result === "pending" && y.gameDateIso === iso && y.now && y.now.inPlay).length; showNhlToast(`Rescanned ${n}: ${ok} still at 5%+`); }
   else showNhlToast("No open RG Solo lines today");
+}
+// RG Solo recap: the day's results + all-time since the log started (1u flat, first logged price).
+function buildNhlRgRecapText(dayIso) {
+  const g = nhlRgSoloLog.filter(x => x.result === "hit" || x.result === "miss" || x.result === "void");
+  if (!g.length) return null;
+  const day = dayIso || g.map(x => x.gameDateIso).sort().pop();
+  const list = g.filter(x => x.gameDateIso === day);
+  if (!list.length) return null;
+  const rec = set => { const w = set.filter(x => x.result === "hit"), l = set.filter(x => x.result === "miss"); return { w: w.length, l: l.length, pl: w.reduce((a, x) => a + _nhlSoloWin(x), 0) - l.length }; };
+  const fmt = r => `${r.w}-${r.l} ${r.pl >= 0 ? "+" : ""}${r.pl.toFixed(2)}u`;
+  const md = iso => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+  const start = g.concat(nhlRgSoloLog).map(x => x.gameDateIso).sort()[0];
+  const all = rec(g.filter(x => x.gameDateIso <= day)), dr = rec(list);
+  const roi = all.w + all.l ? ` (${all.pl >= 0 ? "+" : ""}${(all.pl / (all.w + all.l) * 100).toFixed(1)}% ROI)` : "";
+  const u = n => String(Number(Number(n).toFixed(2)));
+  const line = x => `${x.player}: ${x.ou === "over" ? "o" : "u"}${x.line} SOG ${x.odds > 0 ? "+" : ""}${x.odds} ${x.result === "hit" ? `WIN${x.actual != null ? ` (${x.actual})` : ""} = +${u(_nhlSoloWin(x))}u` : x.result === "miss" ? `LOSS${x.actual != null ? ` (${x.actual})` : ""} = -1u` : "VOID"}`;
+  const ord = list.slice().sort((a, b) => (a.result === "hit" ? 0 : a.result === "miss" ? 1 : 2) - (b.result === "hit" ? 0 : b.result === "miss" ? 1 : 2));
+  const text = ["NHL RG Solo Recap", `${md(day)}: ${fmt(dr)}`, `All-time: ${fmt(all)}${roi} · since ${md(start)}`, ""].concat(ord.map(line)).join("\n");
+  return { text, day, label: md(day), count: list.length };
+}
+function copyNhlRgRecap() {
+  const r = buildNhlRgRecapText(); if (!r) { showNhlToast("No graded RG Solo lines yet"); return; }
+  const done = () => showNhlToast(`Copied RG Solo recap for ${r.label}`);
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(r.text).then(done).catch(() => { console.log(r.text); showNhlToast("Copy blocked — recap is in the console"); });
+  else { console.log(r.text); showNhlToast("Recap is in the console"); }
+}
+// Auto: once every RG Solo line for a day (yesterday or today) is graded, post its recap to Nick's channel — once.
+// Marked posted before sending (memory + storage + cookie) so a full localStorage can't make it repeat.
+const _nhlRgRecapTried = new Set();
+async function _nhlRgMaybePostRecap() {
+  const url = _nhlNickHook(); if (!url) return;
+  const today = _ymdLocal(new Date()), y = new Date(); y.setDate(y.getDate() - 1); const yest = _ymdLocal(y);
+  for (const day of [yest, today]) {
+    const list = nhlRgSoloLog.filter(x => x.gameDateIso === day);
+    if (!list.length || list.some(x => x.result === "pending")) continue;
+    const k = "nhl_rg_recap_" + day;
+    if (_nhlRgRecapTried.has(day) || document.cookie.indexOf(k + "=1") >= 0) continue;
+    try { if (localStorage.getItem(k)) continue; } catch (e) {}
+    const r = buildNhlRgRecapText(day); if (!r) continue;
+    _nhlRgRecapTried.add(day);
+    try { localStorage.setItem(k, "1"); } catch (e) {}
+    try { document.cookie = `${k}=1; max-age=${60 * 60 * 24 * 30}; path=/; SameSite=Lax`; } catch (e) {}
+    try {
+      const res = await fetch(url, { method: "POST", body: _nhlHookForm({ content: r.text.slice(0, 1990), allowed_mentions: { parse: [] } }) });
+      if (!res.ok) throw new Error(res.status + "");
+      showNhlToast(`RG Solo recap for ${r.label} posted to Nick ✓`);
+    } catch (e) { console.warn("[NHL RG solo] recap post failed", day, e && e.message); }
+  }
 }
 function _nhlRgSoloClearOpen() {
   const n = nhlRgSoloLog.filter(x => x.result === "pending").length; if (!n) { showNhlToast("No open RG Solo lines"); return; }
@@ -3083,9 +3132,10 @@ function renderNhlRgSolo() {
       <span style="font-size:16px;font-weight:800;color:#fff;">RG Solo — RotoGrinders ${NHL_RG_SOLO_EV}%+ on its own</span>
       <button id="rg-rescan-btn" onclick="rescanNhlRgSolo()" style="background:#00aaff;border:none;color:#04111f;${btn}">↻ Rescan today</button>
       <button id="rg-nick-btn" onclick="sendNhlRgSoloNick()" style="background:#0d9488;border:none;color:#fff;${btn}">Send to Nick</button>
+      <button onclick="copyNhlRgRecap()" style="background:#0a1628;border:1px solid #0d2035;color:#fff;${btn}">Copy recap</button>
       <button onclick="gradeNhlRgSolo(true)" style="background:#0a1628;border:1px solid #0d2035;color:#fff;${btn}">Grade now</button>
       <button onclick="_nhlRgSoloClearOpen()" style="background:transparent;border:1px solid #f8717155;color:#f87171;${btn}">Clear open</button></div>
-    <div style="font-size:12px;color:#9fb8d6;margin-bottom:12px;">Logged on every model run (Run SOG Blend): each main line where RG's projection is ${NHL_RG_SOLO_EV}%+ at the best Pinnacle / Props Builder / FanDuel / Bet105 price — first price sticks, 1u flat. Play to = the worst price that still keeps RG at ${NHL_RG_SOLO_EV}%. Rescan re-prices today's open lines (and uses a newer RG file's projection if you've loaded one). New lines auto-post to Nick's channel right after the run (card says RG SOLO) — only the ones still at ${NHL_RG_SOLO_EV}%+ at that moment; Send to Nick posts any open ones not sent yet.</div>
+    <div style="font-size:12px;color:#9fb8d6;margin-bottom:12px;">Logged on every model run (Run SOG Blend): each main line where RG's projection is ${NHL_RG_SOLO_EV}%+ at the best Pinnacle / Props Builder / FanDuel / Bet105 price — first price sticks, 1u flat. Play to = the worst price that still keeps RG at ${NHL_RG_SOLO_EV}%. Rescan re-prices today's open lines (and uses a newer RG file's projection if you've loaded one). New lines auto-post to Nick's channel right after the run (card says RG SOLO) — only the ones still at ${NHL_RG_SOLO_EV}%+ at that moment; Send to Nick posts any open ones not sent yet. Once a day's lines are all graded, the RG Solo recap (that day + all-time) posts to Nick's channel once.</div>
     <div class="ddash" style="margin-top:0;">${kpis}
     <div class="dpanel wide" style="margin-bottom:12px;padding:0;overflow:auto;"><div class="dhead" style="padding:10px 14px;"><span>Today's open · ${open.length}</span></div>
       ${open.length ? `<table style="width:100%;border-collapse:collapse;font-size:13px;color:#fff;"><thead><tr>${["Player", "Bet", "Logged", "RG proj", "Play to", "Now (best)", "Status", "Good at"].map(th).join("")}</tr></thead><tbody>${openRows}</tbody></table>`
@@ -3877,7 +3927,7 @@ async function shareNhlModelCard() {
     const markSent = () => { mrows.forEach(r => { const x = logOf(r); if (x) x.sentCard = today; }); _nhlModelSave(); };
     const h2c = await _ensureHtml2CanvasNhl();
     try { await Promise.all(["400 12px Sora", "800 22px Sora", "700 12px 'IBM Plex Mono'"].map(f => document.fonts.load(f))); await document.fonts.ready; } catch (e) {}
-    const canvas = await h2c(holder.firstElementChild, { backgroundColor: "#ffffff", scale: 2, logging: false, useCORS: true, allowTaint: false });
+    const canvas = await h2c(holder.firstElementChild, { backgroundColor: _nhlCardBgOf(holder.firstElementChild), scale: 2, logging: false, useCORS: true, allowTaint: false });
     const blob = await new Promise(res => canvas.toBlob(res, "image/png"));
     if (!blob) throw new Error("no image produced");
     let copied = false;
@@ -6249,6 +6299,8 @@ function _nhlSourceRecords() {
   return rec;
 }
 function _nhlRecTxt(r) { return r ? `${r.w}-${r.l}` : "0-0"; }
+// Snapshot background = the card's own color, so the dark cards don't get a white edge around them.
+function _nhlCardBgOf(el) { try { const c = getComputedStyle(el).backgroundColor; if (c && c !== "transparent" && c !== "rgba(0, 0, 0, 0)") return c; } catch (e) {} return "#0f1623"; }
 async function _buildNhlCard(picks, mode, cardOpts) {
   cardOpts = cardOpts || {};
   const forMe = mode === "me";
@@ -6345,7 +6397,7 @@ async function _buildNhlCard(picks, mode, cardOpts) {
       if (!forNick) return "";
       const st = b.rgSolo ? nhlRgSoloLog.filter(x => (x.result === "hit" || x.result === "miss") && Number(x.line) === Number(b.line) && (x.ou === "over") === (b.ou === "over")).map(x => ({ result: x.result, toWin: _nhlSoloWin(x), stake: 1 }))
         : bets.filter(x => !!x.sec === !!b.sec && (x.stat === "SOG" || !x.stat) && (x.result === "hit" || x.result === "miss") && Number(x.line) === Number(b.line) && (x.ou === "over") === (b.ou === "over"));
-      if (!st.length) return `<div style="font-size:10px;color:#94a3b8;margin-top:5px;white-space:nowrap;">new spot</div>`;
+      if (!st.length) return "";
       const w = st.filter(x => x.result === "hit").length, pl = st.reduce((a, x) => a + (x.result === "hit" ? Number(x.toWin) || 0 : -(Number(x.stake) || 0)), 0);
       const col = pl > 0 ? "#16a34a" : pl < 0 ? "#dc2626" : "#64748b";
       return `<div style="margin-top:5px;white-space:nowrap;font-size:11px;font-weight:700;color:#64748b;">${b.ou === "over" ? "Overs" : "Unders"} ${w}-${st.length - w} <span style="color:${col};font-weight:800;">${pl >= 0 ? "+" : ""}${pl.toFixed(1)}u</span></div>`;
@@ -6366,7 +6418,7 @@ async function _buildNhlCard(picks, mode, cardOpts) {
     // Side as a tinted pill (orange over / blue under); play-to stays plain text under it.
     const sideBg = b.ou === "over" ? "linear-gradient(180deg,#fb6f84,#dc2626)" : "linear-gradient(180deg,#3fd47a,#16a34a)";
     const sideCell = `<span style="display:inline-block;padding:6px 22px;border-radius:999px;background:${sideBg};font-size:12px;font-weight:800;letter-spacing:.06em;color:#fff;box-shadow:0 4px 0 rgba(0,0,0,.18),0 6px 10px rgba(0,0,0,.18);">${b.ou.toUpperCase()}</span>
-      <div style="font-size:11px;color:#64748b;margin-top:7px;">${playTo != null ? "play to " + playTo : ""}</div>${clvLine}`;
+      <div style="font-size:11px;color:#64748b;margin-top:7px;">${playTo != null && !isNaN(parseInt(playTo, 10)) ? "play to " + (parseInt(playTo, 10) > 0 ? "+" : "") + parseInt(playTo, 10) : ""}</div>${clvLine}`;
 
     let sourcesCell = "";
     const side = b.ou === "over" ? "over" : "under";
@@ -7289,7 +7341,7 @@ async function sendNhlCard(mode, opts) {
     const h2c = await _ensureHtml2CanvasNhl();
     // Card fonts (Sora + IBM Plex Mono) have to be loaded before the snapshot or it paints the fallback.
     try { await Promise.all(["400 12px Sora", "800 22px Sora", "700 12px 'IBM Plex Mono'"].map(f => document.fonts.load(f))); await document.fonts.ready; } catch (e) {}
-    const canvas = await h2c(holder.firstElementChild, { backgroundColor: "#ffffff", scale: 2, logging: false, useCORS: true, allowTaint: false });
+    const canvas = await h2c(holder.firstElementChild, { backgroundColor: _nhlCardBgOf(holder.firstElementChild), scale: 2, logging: false, useCORS: true, allowTaint: false });
     const blob = await new Promise(res => canvas.toBlob(res, "image/png"));
     if (!blob) throw new Error("no blob produced");
     cardBlob = blob;
