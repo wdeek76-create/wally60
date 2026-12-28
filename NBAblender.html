@@ -7908,6 +7908,10 @@ function saveBet() {
       if (prev.actualMin != null) bet.actualMin = prev.actualMin;
       if (prev.statLine) bet.statLine = prev.statLine;
       if (prev.closing) bet.closing = prev.closing;
+      // the form rebuilds the bet from its fields: everything it does not carry stays as it was, above all the model tag and the link to its
+      // log pick. Without this an edited Tip Off bet lost its tag and dropped out of the TIP OFF view.
+      Object.keys(prev).forEach(k => { if (!(k in bet)) bet[k] = prev[k]; });
+      bet.handEdit = true; if (bet.source) bet.sentKeep = true;
       bets[idx] = bet;
     } else {
       bets.unshift(bet);
@@ -8024,6 +8028,7 @@ function saveEditBet(id) {
   const newBook = (gv("eb-book") || "").trim();
   const stakeRaw = gv("eb-stake");
 
+  if ((!isNaN(newOdds) && newOdds !== Number(b.odds)) || (!isNaN(newLine) && newLine !== Number(b.line)) || (newBook && newBook !== b.book)) { b.handEdit = true; if (b.source) b.sentKeep = true; }
   if (!isNaN(newLine)) b.line = newLine;
   if (!isNaN(newOdds)) b.odds = newOdds;
   if (newOu) b.ou = newOu;
@@ -11625,6 +11630,14 @@ function _copyOpenFiltered(kind, returnText) {
   const open = bets.filter(b => b.result === "pending" && _openModelOk(b) && !(window._saltSkip && window._saltSkip.has(String(b.id)))).map(b => {
     if (b.source !== "morning" && b.source !== "tipoff") return b;
     const m = _cardOf(b), head = m ? { book: _nmB(m.book), odds: Number(m.odds), line: b.line, fair: b.fair } : null;   // the same headline book / price the picture shows
+    // SALT: its message goes out right after a live price check, so it shows ONLY live prices: the headline is the best live price and each book is
+    // listed once. The stored Tracker price (which can be an older or export price for the same book) is left out of the message; the Tracker itself is not changed.
+    if (window._saltPtCents && m && m.liveAt && Date.now() - m.liveAt < 15 * 60000 && !m.liveUnverified && !m.liveMissing && m.odds != null && !isNaN(Number(m.odds))) {
+      const liveList = [{ book: _nmB(m.book), odds: Number(m.odds), line: b.line, fair: b.fair }].concat((m.altBooks || []).filter(a => a && a.book && a.odds != null && !isNaN(Number(a.odds))).map(a => ({ book: _nmB(a.book), odds: Number(a.odds), line: a.line != null ? Number(a.line) : Number(b.line), fair: a.line != null && Number(a.line) !== Number(b.line) ? a.fair : b.fair })));
+      const same = liveList.filter(a => Number(a.line) === Number(b.line)); let top = same[0]; same.forEach(a => { if (a.odds > top.odds) top = a; });
+      const lb = { ...b, book: top.book, odds: top.odds };
+      return { ...lb, _cardHead: { book: top.book, odds: top.odds, line: b.line, fair: b.fair }, _ptEv: MORNING_QUAL_EV, altBooks: _oneEach(lb, liveList.concat(_altLineBooks(b, m))) };
+    }
     return { ...b, book: _nmB(b.book), _cardHead: head, _ptEv: MORNING_QUAL_EV, altBooks: _oneEach(head || b, (Array.isArray(b.altBooks) ? b.altBooks : []).concat(_mCardBooksFor(b), _altLineBooks(b, m), [{ book: _nmB(b.book), odds: b.odds, line: b.line, fair: b.fair }])) };
   });
   if (!open.length) { if (!returnText) showToast("No open plays to copy"); return returnText ? "" : undefined; }
@@ -27384,10 +27397,17 @@ function _morningToTrackerOnOld() { try { return localStorage.getItem(MORNING_TO
 function morningToggleTracker() { try { localStorage.setItem(MORNING_TO_TRACKER_KEY, morningToTrackerOn() ? "0" : "1"); } catch (e) {} showToast(morningToTrackerOn() ? "Morning picks will also go into the main Tracker" : "Morning picks stay in the Morning log only"); renderMorning(); }
 // The price a pick is TRACKED at (Tracker copy, COPY summary): the best FanDuel / Prop Builder / Pinnacle price on the line; the headline "best price"
 // on the cards can be a book you don't bet. If none of the three has a price it stays the best available (edit it in the Tracker if it's wrong).
+// The price a pick is TRACKED at in the Tracker:
+//  1. once it has gone to Nick: exactly the price and book Nick was sent (what the card showed);
+//  2. otherwise, once live prices have been pulled: the best LIVE price at FanDuel / Prop Builder / Pinnacle / Bet105 (the pick's headline and its
+//     live alt books). The export's own prices (PropShop's copy, which can be stale: FanDuel +106 there while the book hangs -102) no longer count;
+//  3. before any live pull: the best of those books in the export, as before.
 function _mTrackPrice(m) {
   const name = bk => { const k = String(bk || "").trim(); return BOOK_CODE_NAMES[k.toUpperCase()] || k; };
-  const KEY = ["FanDuel", "Prop Builder", "Pinnacle"], canon = n => /props? ?builder/i.test(n) ? "Prop Builder" : n;
-  const cands = [{ book: m.book, odds: m.odds }].concat(m.sourcePrices || [], m.altBooks || [])
+  const KEY = ["FanDuel", "Prop Builder", "Pinnacle", "Bet105"], canon = n => /props? ?builder/i.test(n) ? "Prop Builder" : /^bet ?105$/i.test(n) ? "Bet105" : n;
+  if (m.nickOdds != null && !isNaN(Number(m.nickOdds))) return { book: canon(name(m.nickBook || m.book)), odds: Number(m.nickOdds), fallback: false, sent: true };
+  const live = !!m.liveAt && !m.liveUnverified;
+  const cands = [{ book: m.book, odds: m.odds }].concat(live ? [] : (m.sourcePrices || []), (m.altBooks || []).filter(x => x && (x.line == null || Number(x.line) === Number(m.line))))
     .map(x => ({ book: canon(name(x && x.book)), odds: x && x.odds })).filter(x => KEY.includes(x.book) && x.odds != null && !isNaN(x.odds));
   if (!cands.length) return { book: m.book || "", odds: m.odds, fallback: true };
   let best = cands[0]; cands.forEach(x => { if (x.odds > best.odds || (x.odds === best.odds && KEY.indexOf(x.book) < KEY.indexOf(best.book))) best = x; });
@@ -30659,7 +30679,8 @@ async function _saltOutOfRange(ids) {
     const pairs = ids.map(id => { const b = bets.find(x => x && String(x.id) === String(id)); const m = b && morningBets.find(x => String(x.id) === String(b.morningId) || String(x.trackerId) === String(b.id)); return m ? { id: String(id), m, b } : null; }).filter(Boolean);
     if (!pairs.length) return out;
     showToast("SALT: refreshing live prices\u2026");
-    try { await morningRefreshPicks(pairs.map(x => x.m)); } catch (e) { console.warn("[salt] refresh failed", e); return out; }
+    window._mPricesOnly = true;
+    try { await morningRefreshPicks(pairs.map(x => x.m)); } catch (e) { console.warn("[salt] refresh failed", e); return out; } finally { window._mPricesOnly = false; }
     pairs.forEach(({ id, m, b }) => { if (m.liveUnverified) return; const nm = displayPlayerName(m.player) + " " + (m.ou === "over" ? "o" : "u") + m.line + " " + m.stat;
       if (m.liveMissing) { out.push({ id, why: nm + " (line down)" }); return; }
       let ours = null; try { ours = b.fair != null ? playToOdds(b.fair, MORNING_QUAL_EV) : null; } catch (e) {} if (ours == null) ours = _mPlayToAm(m);   // the same play-to the message prints
@@ -31056,7 +31077,7 @@ async function morningRefreshPicks(picks) {
   }
 }
 async function _morningRefreshPicksInner(picks) {
-  await _mSyncInjuriesQuiet();
+  if (!window._mPricesOnly) await _mSyncInjuriesQuiet();   // SALT only checks prices: no injury sync
   try { _ooPropsCache.at = 0; } catch (e) {}   // a send or scan always starts from a fresh pull: never the copy (up to 3 minutes old) left by an earlier look
   const nameOf = bk => BOOK_CODE_NAMES[String(bk || "").trim().toUpperCase()] || bk;
   const shadows = picks.map(b => ({ _m: b, player: b.player, stat: b.stat, ou: b.ou, line: b.line, odds: b.odds, book: nameOf(b.book), fair: b.fairProb != null ? decimalToAmerican(1 / b.fairProb) : null, altBooks: [], team: b.team, refreshOwn: true }));   // fair as AMERICAN odds, the way calcEdge and the alt-book screen read it (it was a % before, which made every edge wrong and dropped books like FanDuel)
@@ -31106,7 +31127,7 @@ async function _morningRefreshPicksInner(picks) {
     // the Tracker copy follows the price the card now shows
     try {
       const tb = bets.find(x => x && x.source === MORNING_TAG && (String(x.morningId) === String(b.id) || String(x.id) === String(b.trackerId)));
-      if (tb && tb.result === "pending" && !b.cardAt && !tb.discordSent) {   // the Tracker copy follows the price only until the pick goes out; once sent it is the official bet and keeps its price
+      if (tb && tb.result === "pending" && !b.cardAt && !tb.discordSent && !tb.handEdit) {   // the Tracker copy follows the price only until the pick goes out; once sent it is the official bet and keeps its price
         const tpx = _mTrackPrice(b);
         const st = calcStake(tpx.odds) || { stake: tb.stake, toWin: tb.toWin, type: tb.type };
         Object.assign(tb, { odds: tpx.odds, book: tpx.book, stake: st.stake, toWin: st.toWin, type: st.type, altBooks: (b.altBooks || []).map(a => ({ book: a.book, odds: a.odds, line: b.line, fair: tb.fair })) });
@@ -31198,7 +31219,9 @@ function _mRepickHeadline(b) {
 // was not sent ends up in the Tracker.
 function _mMarkSent(picks) {
   const at = Date.now(); let n = 0;
-  (picks || []).forEach(b => { b.cardAt = b.cardAt || at; delete b.cardSkip; try { if (_mPushTracker(b, true)) n++; } catch (e) {} const tb = b.trackerId != null && bets.find(x => x && String(x.id) === String(b.trackerId)); if (tb && tb.source === MORNING_TAG) tb.sentKeep = true; });
+  (picks || []).forEach(b => { const first = !b.cardAt; b.cardAt = b.cardAt || at; delete b.cardSkip; try { if (_mPushTracker(b, true)) n++; } catch (e) {} const tb = b.trackerId != null && bets.find(x => x && String(x.id) === String(b.trackerId)); if (tb && tb.source === MORNING_TAG) { tb.sentKeep = true;
+      // the official bet is tracked at the price that went out on the card, not the export's copy of it. Set once, on the first send; never over a price you typed in the Tracker
+      try { if (first && tb.result === "pending" && !tb.handEdit && !tb.discordSent) { const tp = _mTrackPrice(b); if (tp.odds != null && !isNaN(tp.odds) && (Number(tb.odds) !== Number(tp.odds) || tb.book !== tp.book)) { const st = calcStake(tp.odds) || { stake: tb.stake, toWin: tb.toWin, type: tb.type }; Object.assign(tb, { odds: tp.odds, book: tp.book || tb.book, stake: st.stake, toWin: st.toWin, type: st.type }); } } } catch (e) {} } });
   try { saveBets(); } catch (e) {} try { saveMorningBets(); } catch (e) {}
   return n;
 }
