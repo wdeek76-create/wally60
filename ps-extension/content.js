@@ -7,7 +7,7 @@
   const alive = () => { try { return !!(chrome.runtime && chrome.runtime.id); } catch (e) { return false; } };
   const stale = () => { if (alive()) return false; try { badge("PropShop extension was updated \u2014 refresh this page (F5) to turn it back on", true); } catch (e) {} return true; };
   const say = (msg, cb) => { if (stale()) return; try { chrome.runtime.sendMessage(msg, r => { void chrome.runtime.lastError; if (cb) cb(r); }); } catch (e) { stale(); } };
-  const sport = () => { const t = (document.title + " " + ((document.querySelector("h1,h2,h3,h4") || {}).textContent || "") + " " + location.pathname).toUpperCase(); return /\bNFL\b/.test(t) ? "NFL" : /\bNBA\b/.test(t) ? "NBA" : ""; };
+  const sport = () => { const t = (document.title + " " + ((document.querySelector("h1,h2,h3,h4") || {}).textContent || "") + " " + location.pathname).toUpperCase(); return /\bNFL\b/.test(t) ? "NFL" : /\bNHL\b/.test(t) ? "NHL" : /\bNBA\b/.test(t) ? "NBA" : ""; };
 
   // The value showing in the "Projection Set" picker: the label's own form control, whatever kind of dropdown the site uses.
   function projectionSet() {
@@ -61,7 +61,7 @@
     const first = !dlgAt.has(d); if (first) dlgAt.set(d, Date.now());
     if (Date.now() - dlgAt.get(d) > 2500) return true;                                   // settled: yours from here on
     const el = projNameEl(d); if (!el) return true; if (typedIn.has(el)) return true;
-    const inText = ((d.textContent || "").match(/[A-Za-z0-9]+?(?:PS)?-(?:MASTER-)?(?:NBA|NFL)\b[^\n"<>]{0,24}?\.csv/i) || [""])[0];
+    const inText = ((d.textContent || "").match(/[A-Za-z0-9]+?(?:PS)?-(?:MASTER-)?(?:NBA|NFL|NHL)\b[^\n"<>]{0,24}?\.csv/i) || [""])[0];
     const src = dlgSrc.get(d) || (Date.now() - lastFileAt < 120000 && srcOf(lastFile)) || srcOf(el.value) || srcOf(inText) || "";
     if (src) dlgSrc.set(d, src);                                                         // once known it stays for this dialog
     if ((el.value || "") !== src) setNative(el, src);
@@ -100,7 +100,7 @@
   }
   // the file loaded into the sim: names the set, and names the export if the set can't be read later
   // the source of one of our files, read from its name right away (the site may ask for the set's name before the background script answers)
-  const srcOf = name => { const m = String(name || "").split(/[\\/]/).pop().match(/^([A-Za-z0-9]+?)(?:PS)?-(?:MASTER-)?(NBA|NFL)\b/i); return m ? m[1].toUpperCase() : ""; };
+  const srcOf = name => { const m = String(name || "").split(/[\\/]/).pop().match(/^([A-Za-z0-9]+?)(?:PS)?-(?:MASTER-)?(NBA|NFL|NHL)\b/i); return m ? m[1].toUpperCase() : ""; };
   const mark = name => { lastFile = String(name || "").split(/[\\/]/).pop(); lastFileAt = Date.now(); const src = srcOf(name); try { const d = document.documentElement.dataset; if (src) { d.psExtSrc = src; d.psExtAt = String(Date.now()); } else delete d.psExtSrc; } catch (e) {} if (src) autofill(src); };
   const loaded = name => say({ type: "ps-upload", name: String(name || "") }, r => { if (r && r.src) { badge("Loaded: " + r.src + " " + r.sport); } });
   document.addEventListener("change", e => { const t = e.target; if (t && t.type === "file" && t.files && t.files.length) { mark(t.files[0].name); loaded(t.files[0].name); } }, true);

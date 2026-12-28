@@ -3,7 +3,7 @@
 importScripts("convert.js");
 
 const clock = () => { const d = new Date(), h = d.getHours(), m = String(d.getMinutes()).padStart(2, "0"); return `${h % 12 || 12}.${m}${h < 12 ? "am" : "pm"}`; };   // 2.17pm
-const ourOwn = name => /-(MASTER-)?(NBA|NFL) \d{1,2}\.\d{2}(?:am|pm)(?: \(\d+\))?\.csv$/i.test(name);   // never re-convert a file we wrote
+const ourOwn = name => /-(MASTER-)?(NBA|NFL|NHL) \d{1,2}\.\d{2}(?:am|pm)(?: \(\d+\))?\.csv$/i.test(name);   // never re-convert a file we wrote
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 
 // promise wrappers (callback style works on every Chrome version)
@@ -32,7 +32,7 @@ async function handle(id) {
   const items = await dSearch({ id });
   const it = items && items[0]; if (!it) return;
   const name = (it.filename || "").split(/[\\/]/).pop();
-  const simNamed = /SIM-(NBA|NFL) /i.test(name) || /^simulation[_ -]?results/i.test(name);   // a sim export is checked against its contents below
+  const simNamed = /SIM-(NBA|NFL|NHL) /i.test(name) || /^simulation[_ -]?results/i.test(name);   // a sim export is checked against its contents below
   if (!/\.csv$/i.test(name) || (ourOwn(name) && !simNamed)) return;
   const cfg = await sGet({ enabled: true, keepOriginal: false, folder: "PropShop" });
   if (!cfg.enabled) return;
@@ -55,10 +55,11 @@ async function handle(id) {
   let csv = out.csv, n = out.n, players = out.players, merged = false, replaceId = null;
   if (prev && Array.isArray(prev.players) && prev.players.length) {
     if (out.sport === "NFL") { players = mergeNfl(prev.players, out.players); const o = nflCsv(players); csv = o.csv; n = o.n; }
+    else if (out.sport === "NHL") { /* hockey: every source is one whole file, a re-download is simply the new file */ }
     else if (out.src === "SABER") { players = mergeNba(prev.players, out.players); csv = nbaCsv(players); n = players.length; }   // NBA: only Saber comes by game
     // every other NBA source is one whole file: a re-download IS the new file, nothing from the earlier one is carried over
     merged = players.length > out.players.length || out.sport === "NFL";   // "MASTER" only when earlier files really are in it
-    replaceId = prev.fileId || null;
+    replaceId = out.sport === "NHL" ? null : (prev.fileId || null);   // hockey files are only renamed: an earlier one is never removed
   }
 
   const fname = `${out.src}-${merged ? "MASTER-" : ""}${out.sport} ${clock()}.csv`;        // "RG-NBA 2.17pm.csv", merged parts → "STOK-MASTER-NFL 2.31pm.csv"
@@ -80,6 +81,7 @@ async function handle(id) {
 
   const s = await sGet({ log: [] });
   await sSet({ log: [{ at: Date.now(), from: name, to: fname, src: out.src, sport: out.sport, n }].concat(s.log).slice(0, 20) });
+  if (out.renameOnly) { note(`${out.src} ${out.sport} renamed`, `${folder ? folder + "/" : ""}${fname}${cfg.keepOriginal ? "" : " (original removed)"}`); return; }
   note(`${out.src} ${out.sport} → PropShop`, `${n} players → ${folder ? folder + "/" : ""}${fname}${merged ? " (parts merged)" : ""}${cfg.keepOriginal ? "" : " (original removed)"}`);
 }
 
@@ -88,7 +90,7 @@ async function handle(id) {
 // is selected on the page; the download that follows is saved under it: "RG" → "RGSIM-NBA 2.31pm.csv", in the folder of the labeled files.
 // If the set could not be read, the projections file last loaded there (within 3 hours) names it; with neither, Chrome's name stays.
 const SIM_WINDOW_MS = 3 * 3600 * 1000, EXPORT_WINDOW_MS = 60 * 1000;
-const parseOurName = name => { const m = String(name || "").split(/[\\/]/).pop().match(/^([A-Za-z0-9]+?)(?:PS)?-(?:MASTER-)?(NBA|NFL)\b/i); return m ? { src: m[1].toUpperCase(), sport: m[2].toUpperCase() } : null; };
+const parseOurName = name => { const m = String(name || "").split(/[\\/]/).pop().match(/^([A-Za-z0-9]+?)(?:PS)?-(?:MASTER-)?(NBA|NFL|NHL)\b/i); return m ? { src: m[1].toUpperCase(), sport: m[2].toUpperCase() } : null; };
 const setTag = t => String(t || "").toUpperCase().replace(/[^A-Z0-9]+/g, "").replace(/SIM$/, "").slice(0, 24);   // "RG" → RG, "Saber v2" → SABERV2
 const simName = (src, sport) => `${src}SIM-${sport} ${clock()}.csv`;
 const SIM_DIR = "Sims";   // sim exports get their own folder inside the labeled-files folder: Downloads/PropShop/Sims/RGSIM-NBA 2.31pm.csv
@@ -101,7 +103,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       const up = s.lastUpload && Date.now() - s.lastUpload.at < SIM_WINDOW_MS ? s.lastUpload : null;
       // The Projection Set box on the page is the truth. Only when it could not be read does the file last loaded there name the export.
       const shown = setTag(msg.set);
-      const src = shown || (up && up.src) || "", sport = /^(NBA|NFL)$/.test(msg.sport || "") ? msg.sport : (up && up.sport) || "NBA";
+      const src = shown || (up && up.src) || "", sport = /^(NBA|NFL|NHL)$/.test(msg.sport || "") ? msg.sport : (up && up.sport) || "NBA";
       if (!src) { pendingExport = null; reply(null); return; }
       pendingExport = { src, sport, at: Date.now(), fromBox: !!shown };
       chrome.storage.local.set({ lastExport: pendingExport });   // survives a worker restart between the click and the download
@@ -119,7 +121,7 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   const base = String(item.filename || "").split(/[\\/]/).pop();
   // A projections file that already carries our naming but was saved by a page (the NBA blender's own "RW-NBA 2.17pm.csv" export) goes into
   // the same folder as the files this extension writes. Only the folder changes: the file itself is not read or converted.
-  if (ourOwn(base) && !/SIM-(NBA|NFL) /i.test(base)) {
+  if (ourOwn(base) && !/SIM-(NBA|NFL|NHL) /i.test(base)) {
     chrome.storage.local.get({ folder: "PropShop", enabled: true }, s => {
       const folder = String(s.folder || "").replace(/[\\/:*?"<>|]+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 60);
       if (!s.enabled || !folder) { suggest(); return; }

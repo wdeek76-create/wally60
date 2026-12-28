@@ -85,3 +85,13 @@ That's it. The toolbar icon shows the last conversions and an on/off switch.
 ## 3.2
 - **After updating the extension, refresh the theprop.shop tab.** A tab that was open during the update keeps the old copy, which can no longer name files or auto export. That tab now shows a red note saying so instead of silently doing nothing.
 - **Enter runs the simulation**: same as pressing "Run simulation". Not inside a dialog, a dropdown or a multi-line box, and not while a button has the focus.
+
+## NHL (3.7)
+
+Hockey files are only renamed, never converted: the contents are saved exactly as downloaded.
+
+- RotoGrinders NHL projections export -> `RG-NHL 2.17pm.csv`
+- Stok Data Hub Stats (Player, Min, Shots, Goals, Assists, Blocks) -> `STOK-NHL 2.17pm.csv`
+- Saber NHL export -> `SABER-NHL 2.17pm.csv`
+
+They go in the same folder as the other labeled files. An earlier hockey file from the same day is kept.

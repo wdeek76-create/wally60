@@ -174,8 +174,23 @@ function nflCsv(players) {
   const lines = [NFL_PS_HEAD.join(",")].concat(rows.map(p => [esc(p.rawName), esc(p.team || "")].concat(NFL_FIELDS.map(([, k]) => p[k] == null ? "" : Number(p[k]).toFixed(2))).join(",")));
   return { n: rows.length, csv: "﻿" + lines.join("\n") };
 }
+// ── NHL ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// Hockey files are only RENAMED (asked for): the contents are saved exactly as downloaded, under "RG-NHL 2.17pm.csv" / "STOK-NHL ..." / "SABER-NHL ...".
+// RG = RotoGrinders NHL projections export, STOK = Data Hub Stats (Player, Min, Shots, Goals, Assists, Blocks), SABER = DFS ID / Name ... G A SOG ShAtt BLK SV.
+function detectNhl(headers) {
+  const lc = headers.map(h => h.toLowerCase().trim()), has = h => lc.includes(h);
+  if (has("playerid") && has("player") && has("sog") && has("g") && has("ast") && has("toi")) return "RG";
+  if (has("player") && has("min") && has("shots") && has("goals") && has("assists") && has("blocks") && !has("pts") && !has("reb")) return "STOK";
+  if (has("dfs id") && has("name") && has("sog") && has("shatt") && has("sv")) return "SABER";
+  return null;
+}
+function toPropShopNHL(text) {
+  const { headers, rows } = parseCSV(text); const src = detectNhl(headers); if (!src) return null;
+  return { sport: "NHL", src, n: rows.length, csv: text, players: [], renameOnly: true };
+}
 function toPropShop(text, fileName) {
   const nba = toPropShopNBA(text); if (nba) return nba;
+  const nhl = toPropShopNHL(text); if (nhl) return nhl;
   const { headers } = parseCSV(text); const lc = headers.map(h => h.toLowerCase().trim());
   if (lc.includes("market") && lc.includes("roi (%)")) return null;   // PropShop's own sim export
   const src = detectNfl(text, fileName); if (!src) return null;
@@ -183,4 +198,4 @@ function toPropShop(text, fileName) {
   const out = nflCsv(players);
   return { sport: "NFL", src, n: out.n, csv: out.csv, players };   // players: for the day's per-source merge in the background script
 }
-if (typeof module !== "undefined") module.exports = { toPropShop, detectSource, detectNfl, parseCSV, mergeNfl, nflCsv, mergeNba, nbaCsv };
+if (typeof module !== "undefined") module.exports = { toPropShop, detectNhl, toPropShopNHL, detectSource, detectNfl, parseCSV, mergeNfl, nflCsv, mergeNba, nbaCsv };
