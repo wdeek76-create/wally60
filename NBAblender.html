@@ -30547,7 +30547,7 @@ const REMOTE_KEY = "nba_remote_tg_v1";   // { chat, on, offset }
 function getRemote() { try { return JSON.parse(localStorage.getItem(REMOTE_KEY) || "null") || null; } catch (e) { return null; } }
 function _remoteSave(r) { try { localStorage.setItem(REMOTE_KEY, JSON.stringify(r)); } catch (e) {} }
 let _remoteBusy = false; const _remoteTab = Math.random().toString(36).slice(2);
-const REMOTE_HELP = "/menu \u2014 buttons: Live, Bets, Recap, Backup, Send to Salt";   // the short list (asked for); the rest still work and are listed by /more
+const REMOTE_HELP = "/menu \u2014 buttons: Live, Bets, Recap, Backup, Lineups, Usage, Send to Salt";   // the short list (asked for); the rest still work and are listed by /more
 const REMOTE_MORE = "Add am for the Morning model.\n/nick \u2014 send to Nick\n/discord \u2014 Morning picks to Discord\n/avail \u2014 Avail post\n/sendrecap \u2014 post the Props Recap to Nick + Salt\n/recappic \u2014 Tip Off recap picture\n/grade \u2014 grade pending\n/range \u2014 check range\n/picks \u2014 open picks\n/loaded \u2014 what is loaded\n/off \u2014 stop the remote";
 async function _tg(method, body) { const salt = getSalt(); if (!salt || !salt.token) throw new Error("no Salt bot token"); const r = await fetch(`https://api.telegram.org/bot${salt.token}/${method}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }); const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) throw new Error(j.description || `Telegram said ${r.status}`); return j.result; }
 // The remote talks through the Salt bot (DM), or through the BACKUP bot when it was switched on for the backup channel.
@@ -30588,13 +30588,72 @@ async function _remoteLiveRows(iso) { const sb = await (await fetch(`https://sit
         rows.push({ playerNorm: norm(name), displayName: name, dnp, state, status, stats: { min: dnp ? 0 : n("min"), pts: n("pts"), reb: n("reb"), ast: n("ast"), stl: n("stl"), blk: n("blk"), to: n("to"), fg3m: t3[0] || 0, fg3a: t3[1], fgm: fg[0], fga: fg[1], ftm: ft[0], fta: ft[1] } }); } } }
   return { rows, games }; }
 // /menu: buttons instead of typed commands (asked for). The looks are read-only; Send to Salt asks once more before it goes.
-const REMOTE_MENU = { inline_keyboard: [[{ text: "\ud83d\udcca Live", callback_data: "/status" }, { text: "\ud83d\udccb Bets", callback_data: "/all" }], [{ text: "\ud83c\udfc1 Recap", callback_data: "/recap" }, { text: "\u2601 Backup", callback_data: "/backup" }], [{ text: "\u2708 Send to Salt", callback_data: "saltask" }]] };
+const REMOTE_MENU = { inline_keyboard: [[{ text: "\ud83d\udcca Live", callback_data: "/status" }, { text: "\ud83d\udccb Bets", callback_data: "/all" }], [{ text: "\ud83c\udfc1 Recap", callback_data: "/recap" }, { text: "\u2601 Backup", callback_data: "/backup" }], [{ text: "\ud83e\ude7a Lineups", callback_data: "lineups" }, { text: "\ud83d\udcc8 Usage", callback_data: "u" }], [{ text: "\u2708 Send to Salt", callback_data: "saltask" }]] };
+// ── LINEUPS from the menu: presses UPDATE LINEUPS on this page (RotoWire, then RG / Tabs / RG impact through the PropShop extension), waits for
+// it, and replies with what came back: what changed, the conflicts, who is out or questionable, and which of today's Tip Off bets it touches.
+function _rmTeamsTonight() { const out = []; const add = t => { t = normTeamAbbr(t) || String(t || "").toUpperCase(); if (t && !out.includes(t)) out.push(t); };
+  try { if (morningGamesSel && morningGamesSel.size) { morningGamesSel.forEach(g => _mGameTeams(g).forEach(add)); if (out.length) return out; } } catch (e) {}
+  try { (_lineupGamesLoad() || []).forEach(g => { add(g.away); add(g.home); }); } catch (e) {}
+  if (!out.length) try { MORNING_SRC_KEYS.forEach(k => (morningPs[k] || []).forEach(r => _mGameTeams(r.game).forEach(add))); } catch (e) {}
+  if (!out.length) try { morningBets.filter(b => b.gameDate === localYMD(new Date())).forEach(b => _mGameTeams(b.game).forEach(add)); } catch (e) {}
+  return out; }
+async function _remoteLineups() { _remoteModel("tip"); const X = window._lxExt, plain = t => String(t).replace(/\*\*/g, "");
+  if (X.busy) return _remoteReply("Lineups are already being fetched. Tap again in a minute.");
+  let prev = null; try { prev = _lineupSnap(); } catch (e) {}
+  await _remoteReply("Updating lineups\u2026 this takes up to a minute.");
+  try { await _remoteRun(() => lineupExtUpdate()); } catch (e) {}
+  const L = ["\ud83e\ude7a Lineup check", plain(X.last || "no answer")], d = localYMD(new Date());
+  let diff = []; try { diff = _lineupDiffLines(prev, _lineupSnap(), false, true); } catch (e) {}
+  L.push("", diff.length ? "WHAT CHANGED" : "Nothing changed since the last check."); diff.slice(0, 12).forEach(x => L.push(plain(x)));
+  let lc = null; try { lc = lineupConflicts(); } catch (e) {}
+  const teams = _rmTeamsTonight(), mine = t => !teams.length || teams.includes(normTeamAbbr(t) || t);
+  if (lc) { const cf = lc.list.filter(x => mine(x.team)), fl = lc.notes.filter(x => x.toss && mine(x.team));
+    if (cf.length) { L.push("", "\u274c CONFLICTS"); cf.slice(0, 12).forEach(x => L.push(`${x.team} \u00b7 ${plain(x.text)}`)); }
+    if (fl.length) { L.push("", "\u26a0\ufe0f TOSS-UPS"); fl.slice(0, 12).forEach(x => L.push(`${x.team} \u00b7 ${plain(x.text)}`)); }
+    if (!cf.length && !fl.length && lc.sources.length >= 2) L.push("", "\u2705 No conflicts or toss-ups."); }
+  const inj = []; teams.forEach(t => { try { const c = _wmTeamContext(t, ""), o = c.filter(x => /^(O|OUT)$/.test(x.label)).map(x => x.name), q = c.filter(x => /^(Q|QUESTIONABLE|D|DOUBTFUL|GTD|DTD)$/.test(x.label)).map(x => x.name); if (o.length || q.length) inj.push(`${t} \u00b7 ${o.length ? "out: " + o.join(", ") : ""}${o.length && q.length ? " \u00b7 " : ""}${q.length ? "Q: " + q.join(", ") : ""}`); } catch (e) {} });
+  if (inj.length) { L.push("", "OUT / QUESTIONABLE"); inj.slice(0, 14).forEach(x => L.push(x)); }
+  const hit = []; morningBets.filter(b => b.gameDate === d && b.result === "pending").forEach(b => { let w = null; try { w = lineupConflictFor(b.player) || lineupTossupFor(b.player, b.ou); } catch (e) {} if (w) hit.push(`${displayPlayerName(b.player)} ${b.ou === "over" ? "o" : "u"}${b.line} ${b.stat} \u00b7 ${plain(w)}`); });
+  L.push("", hit.length ? "YOUR BETS TOUCHED" : "None of today's open bets are touched."); hit.forEach(x => L.push(x));
+  return _remoteReply(L.join("\n")); }
+// ── USAGE from the menu: team \u2192 player \u2192 tap who sits. One message that edits itself. It reads the page's usage data and changes nothing on
+// the page: the taps live only in this message (the page's own toggles are put back after each look).
+window._rmU = null;
+function _rmUsageTeams() { const t = _rmTeamsTonight(); if (!t.length) return { text: "No games are loaded on the page yet.", kb: [] }; const kb = []; for (let i = 0; i < t.length; i += 4) kb.push(t.slice(i, i + 4).map(x => ({ text: x, callback_data: "u:t:" + x }))); return { text: "\ud83d\udcc8 Usage \u00b7 pick a team", kb }; }
+function _rmUsagePlayers(team) { const { byP } = _boxIndex(), list = []; byP.forEach((rows, k) => { const last = rows[rows.length - 1]; if ((normTeamAbbr(last.t) || last.t) !== team) return; const g = rows.filter(r => r.t === last.t).slice(-10); if (g.length < 3) return; list.push({ k, name: displayPlayerName(last.p), boxTeam: last.t, mpg: g.reduce((a, r) => a + r.min, 0) / g.length }); });
+  list.sort((a, b) => b.mpg - a.mpg); const top = list.slice(0, 12); window._rmU = { team, players: top, player: null, outs: [] };
+  if (!top.length) return { text: `No box scores for ${team} yet.`, kb: [[{ text: "\u25c2 Teams", callback_data: "u" }]] };
+  const kb = []; for (let i = 0; i < top.length; i += 2) kb.push(top.slice(i, i + 2).map((x, j) => ({ text: x.name, callback_data: "u:p:" + (i + j) }))); kb.push([{ text: "\u25c2 Teams", callback_data: "u" }]); return { text: `\ud83d\udcc8 ${team} \u00b7 pick a player`, kb }; }
+function _rmUsageView() { const U = window._rmU, P = U.player, on = U.outs.filter(o => o.on), sg = v => (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(1), pad = (a, n) => String(a).padEnd(n);
+  const kb = U.outs.map((o, i) => [{ text: `${o.on ? "\u2705" : "\u25ab\ufe0f"} ${o.name} \u00b7 ${o.q ? "Q" : "OUT"}`, callback_data: "u:x:" + i }]).concat([[{ text: "\u25c2 Players", callback_data: "u:t:" + U.team }, { text: "Teams", callback_data: "u" }]]);
+  const L = [`\ud83d\udcc8 ${P.name} \u00b7 ${U.team}`];
+  if (!U.outs.length) L.push("", "Nobody on his team is listed out or questionable.");
+  else if (!on.length) L.push("", "Tap who sits to see his numbers without them.");
+  else { let b = null; const keep = window._boxOutSel; try { const sel = {}; on.forEach(o => { sel[resolveNorm(o.name)] = true; }); window._boxOutSel = sel; b = boxBump(P.name, on.map(o => ({ name: o.name, q: false })), ["PTS", "REB", "AST", "3PM"], true); } catch (e) {} finally { window._boxOutSel = keep; }
+    if (!b || !b.sets.length) L.push("", "Not enough games or minutes without " + on.map(o => o.name).join(" + ") + " to say.");
+    else { b.sets.forEach(s => { const wo = s.without, wi = s.with, M = wo.min; L.push("", `Without ${s.names.join(" + ")}`, `Sample: ${_boxSample(wo).replace(/^(\d+)g$/, "$1 games")}${_boxThin(wo) ? " \u00b7 thin, read with care" : ""}`);
+        if (s.names.length < on.length) L.push("(not enough minutes with all of them off together)");
+        L.push(`${pad("MIN", 4)} ${wi.min.toFixed(1)} \u2192 ${wo.min.toFixed(1)}  (${sg(wo.min - wi.min)})`);
+        ["PTS", "REB", "AST", "3PM"].forEach(st => { if (wo.per36[st] == null || wi.per36[st] == null) return; const a = wi.per36[st] * M / 36, z = wo.per36[st] * M / 36; L.push(`${pad(st, 4)} ${a.toFixed(1)} \u2192 ${z.toFixed(1)}  (${sg(z - a)})`); });
+        if (wo.usg != null && wi.usg != null) L.push(`${pad("USG", 4)} ${Number(wi.usg).toFixed(1)} \u2192 ${Number(wo.usg).toFixed(1)}  (${sg(wo.usg - wi.usg)})`); });
+      if (b.solo && b.solo.length) { L.push("", "Each one alone"); b.solo.forEach(s => { const M = s.without.min; L.push(`${s.names.join(" + ")}: ` + ["PTS", "REB", "AST"].map(st => `${st} ${sg((s.without.per36[st] - s.with.per36[st]) * M / 36)}`).join("  ")); }); } } }
+  return { text: L.join("\n"), kb }; }
+async function _remoteUsage(data, msg) { const show = async v => { try { await _tgR("editMessageText", { chat_id: msg.chat.id, message_id: msg.message_id, text: String(v.text).slice(0, 3900), reply_markup: { inline_keyboard: v.kb } }); } catch (e) { if (!/not modified/i.test(String(e && e.message))) await _remoteReply(v.text, { inline_keyboard: v.kb }); } };
+  _remoteModel("tip");
+  if (!_box.on || !_box.days.size) return _remoteReply("Usage data is not loaded on the page (switch it on in the Usage Data tab on the computer).");
+  if (data === "u") return _remoteReply(_rmUsageTeams().text, { inline_keyboard: _rmUsageTeams().kb });
+  if (data.startsWith("u:t:")) return show(_rmUsagePlayers(data.slice(4)));
+  const U = window._rmU; if (!U) return show({ text: "This one expired (the page was reloaded). Tap Usage on the menu again.", kb: [] });
+  if (data.startsWith("u:p:")) { const P = U.players[Number(data.slice(4))]; if (!P) return; U.player = P; let outs = []; try { outs = _boxOutsFor({ team: U.team, player: P.name }); if (!outs.length && P.boxTeam !== U.team) outs = _boxOutsFor({ team: P.boxTeam, player: P.name }); } catch (e) {} U.outs = outs.map(o => ({ name: o.name, q: !!o.q, on: !o.q })); return show(_rmUsageView()); }
+  if (data.startsWith("u:x:")) { const o = U.outs[Number(data.slice(4))]; if (!o || !U.player) return; o.on = !o.on; return show(_rmUsageView()); } }
 async function _remoteButton(cq) { const data = String(cq.data || ""), msg = cq.message || {}; const ack = t => _tgR("answerCallbackQuery", Object.assign({ callback_query_id: cq.id }, t ? { text: t } : {})).catch(() => {});
   const strip = () => _tgR("editMessageReplyMarkup", { chat_id: msg.chat.id, message_id: msg.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
   if (data === "saltask") { await ack(); return _remoteReply("Send Tip Off to Salt?", { inline_keyboard: [[{ text: "\u2708 Yes, send", callback_data: "saltgo" }, { text: "Cancel", callback_data: "saltno" }]] }); }
   if (data === "saltno") { await ack("Cancelled"); await strip(); return; }
   if (data === "saltgo") { await strip(); if (Date.now() / 1000 - (msg.date || 0) > 300) { await ack("Too old"); return _remoteReply("That confirm is over 5 minutes old, nothing was sent. Tap Send to Salt again."); } await ack("Sending\u2026"); return _remoteHandle("/salt"); }
   if (["/status", "/all", "/recap", "/backup"].includes(data)) { await ack("Working\u2026"); return _remoteHandle(data); }
+  if (data === "lineups") { await ack("Updating lineups\u2026"); return _remoteLineups(); }
+  if (data === "u" || data.startsWith("u:")) { await ack(); return _remoteUsage(data, msg); }
   await ack(); }
 async function _remoteHandle(text) {
   const [cmdRaw, ...rest] = String(text || "").trim().split(/\s+/); const cmd = cmdRaw.toLowerCase().replace(/@\S+$/, ""), arg = rest[0];
