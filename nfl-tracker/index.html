@@ -4787,10 +4787,45 @@ function _toggleWeekRow(rowId, w) {
   const body = row.querySelector('.period-body');
   if (body && !body.dataset.filled) {
     const wp = (window._weeklyGroups || {})[w] || [];
-    body.innerHTML = currentSource === 'ensemble' ? renderEnsembleTiered(wp, renderPropTable, true) : renderPropTable(wp, true);
+    body.innerHTML = renderWeekGames(wp, w);
     body.dataset.filled = '1';
   }
   row.classList.toggle('open');
+}
+// A week's picks grouped by day, then by game (kickoff order). Each day and each game has its own
+// record and a 📋 that copies (and posts) a recap of just that day / game — TNF, MNF, SNF, a slate.
+window._recapScopes = window._recapScopes || {};
+let _recapScopeN = 0;
+function _slotTag(date, time) {
+  const d = new Date((date || '') + 'T12:00:00'); if (isNaN(d)) return '';
+  const m = String(time || '').match(/(\d+):(\d+)\s*(AM|PM)/i); let h = m ? (parseInt(m[1]) % 12) + (/pm/i.test(m[3]) ? 12 : 0) : null;
+  const wd = d.getDay();
+  if (wd === 4) return 'TNF'; if (wd === 1) return 'MNF';
+  if (wd === 0 && h !== null && h >= 19) return 'SNF';
+  return '';
+}
+function renderWeekGames(wp, w) {
+  const pt = gt => { const m = (gt || '').match(/(\d+):(\d+)\s*(AM|PM)/i); if (!m) return 9999; return ((parseInt(m[1]) % 12) + (/pm/i.test(m[3]) ? 12 : 0)) * 60 + parseInt(m[2]); };
+  const byDay = {};
+  wp.forEach(p => { const d = p.date || ''; (byDay[d] = byDay[d] || {}); const g = _gameKey(p.game) || '?'; (byDay[d][g] = byDay[d][g] || []).push(p); });
+  const recLine = arr => { const s = calcStats(arr); const c = s.pnl > 0 ? 'pos' : s.pnl < 0 ? 'neg' : 'muted';
+    return `<span class="mono" style="font-size:12px">${s.w}-${s.l}${s.pu ? '-' + s.pu : ''}</span> <span class="mono ${c}" style="font-size:12px;font-weight:700">${fmtU(s.pnl)}</span>${s.pending ? ` <span class="dim" style="font-size:11px">${s.pending} pending</span>` : ''}`; };
+  const btn = scope => { const id = 'rcp' + (++_recapScopeN); window._recapScopes[id] = scope;
+    return `<button class="btn sm" id="${id}" onclick="event.stopPropagation();copyWeekRecap('${w}','${id}',window._recapScopes['${id}'])" title="Copy (and post) a recap of just this">📋</button>`; };
+  return Object.keys(byDay).sort().map(d => {
+    const games = byDay[d]; const all = Object.values(games).flat();
+    const dt = new Date(d + 'T12:00:00'); const dl = isNaN(dt) ? (d || 'No date') : dt.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+    const gk = Object.keys(games).sort((a, b) => pt(games[a][0].gameTime) - pt(games[b][0].gameTime) || a.localeCompare(b));
+    return `<div style="margin:14px 0 6px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--border2);padding-bottom:6px">
+        <span style="font-weight:800;font-size:14px">${escHtml(dl)}</span>${recLine(all)}${gk.length > 1 ? btn({ date: d, label: dl }) : ''}</div>`
+      + gk.map(g => {
+        const gp = games[g], first = gp[0], tag = _slotTag(d, first.gameTime);
+        return `<div style="margin:8px 0 4px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            ${tag ? `<span class="ev-bd strong" style="font-size:10px">${tag}</span>` : ''}<span style="font-weight:700">${escHtml(first.game || g)}</span>
+            <span class="dim" style="font-size:12px">${escHtml(first.gameTime || '')}</span>${recLine(gp)}${btn({ date: d, game: g, label: (tag ? tag + ' ' : '') + (first.game || g) })}</div>`
+          + (currentSource === 'ensemble' ? renderEnsembleTiered(gp, renderPropTable, true) : renderPropTable(gp, true)); // Ensemble keeps its 10%+ / 5–10% split
+      }).join('');
+  }).join('');
 }
 function renderWeekly() {
   const wrap = document.getElementById('wrap');
@@ -4825,7 +4860,7 @@ function renderWeekly() {
           </div>
         </div>
         <div class="period-body" data-filled="${idx === 0 ? '1' : ''}">
-          ${idx === 0 ? (currentSource === 'ensemble' ? renderEnsembleTiered(wp, renderPropTable, true) : renderPropTable(wp, true)) : ''}
+          ${idx === 0 ? renderWeekGames(wp, w) : ''}
         </div>
       </div>`;
   }).join('');
@@ -6968,9 +7003,11 @@ function _downloadBlob(blob, fname) {
 //   wins (biggest first, grouped by player), then losses, then pushes after a blank line
 // Pending/skip props are left out — this is a settled-results recap, not a picks list.
 // Uses whatever the tab is showing (source, tier and yardage settings), same as the dashboard.
-function buildWeekRecapText(weekKey) {
+function buildWeekRecapText(weekKey, scope) {
   const isSettled = p => p.result === 'win' || p.result === 'loss' || p.result === 'push';
-  const wp = props.filter(p => isoWeek(p.date || getTodayStr()) === weekKey);
+  const wkAll = props.filter(p => isoWeek(p.date || getTodayStr()) === weekKey);
+  // scope: one day ({date}) or one game ({date, game}) — the recap lists only those picks
+  const wp = scope ? wkAll.filter(p => (p.date || '') === scope.date && (!scope.game || _gameKey(p.game) === scope.game)) : wkAll;
   const settled = wp.filter(isSettled);
   if (!settled.length) return null;
   const wr = weekRange(weekKey);
@@ -6978,13 +7015,17 @@ function buildWeekRecapText(weekKey) {
   const u = n => { const v = Number(Number(n).toFixed(2)); return (v >= 0 ? '+' : '') + v + 'u'; };
   const rec = arr => { const st = calcStats(arr); return st.w + '-' + st.l + (st.pu ? '-' + st.pu : '') + ' ' + fmtPnl(st.pnl); };
   const end = wr.end || '9999-12-31';
-  const upTo = props.filter(p => isSettled(p) && (p.date || '') && (p.date || '') <= end);
+  const upTo = props.filter(p => isSettled(p) && (p.date || '') && (p.date || '') <= (scope ? scope.date : end));
 
   const out = [];
   out.push('NFL Props');
-  out.push(wr.label.replace(/–/g,'-').replace(/—/g,'-') + ': ' + rec(wp));
-  out.push('MTD: ' + rec(upTo.filter(p => p.date.slice(0, 7) === end.slice(0, 7))));
-  out.push('YTD: ' + rec(upTo.filter(p => p.date.slice(0, 4) === end.slice(0, 4))));
+  if (scope) {
+    out.push(scope.label.replace(/[–—]/g, '-') + ': ' + rec(wp));
+    out.push(wr.label.split(' (')[0] + ' so far: ' + rec(wkAll.filter(p => (p.date || '') <= scope.date)));
+  } else out.push(wr.label.replace(/–/g,'-').replace(/—/g,'-') + ': ' + rec(wp));
+  const asOf = scope ? scope.date : end;
+  out.push('MTD: ' + rec(upTo.filter(p => p.date.slice(0, 7) === asOf.slice(0, 7))));
+  out.push('YTD: ' + rec(upTo.filter(p => p.date.slice(0, 4) === asOf.slice(0, 4))));
   out.push('');
 
   const wins = settled.filter(p => p.result === 'win');
@@ -7011,9 +7052,9 @@ function buildWeekRecapText(weekKey) {
   if (pushes.length) { if (wins.length || losses.length) out.push(''); groupByPlayer(pushes).forEach(p => out.push(renderProp(p))); }
   return out.join('\n');
 }
-function copyWeekRecap(weekKey, btnId) {
-  const text = buildWeekRecapText(weekKey);
-  if (!text) { alert('No settled props for this week yet.'); return; }
+function copyWeekRecap(weekKey, btnId, scope) {
+  const text = buildWeekRecapText(weekKey, scope || null);
+  if (!text) { alert(scope ? 'No settled props for ' + scope.label + ' yet.' : 'No settled props for this week yet.'); return; }
 
   const showOk = () => {
     const btn = btnId ? document.getElementById(btnId) : null;
