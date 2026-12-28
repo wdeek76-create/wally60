@@ -30702,6 +30702,8 @@ function morningSetSalt() {
 }
 // Find the channel for the user: ask Telegram which chats the bot has seen (getUpdates). Needs the bot added to the channel as admin and one post made
 // after that. Lists what it finds; falls back to typing @name or the -100... id by hand.
+async function _tgSeenChats(token) { const r = await fetch(`https://api.telegram.org/bot${token}/getUpdates`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ limit: 100, allowed_updates: ["message", "channel_post", "my_chat_member"] }) }), j = await r.json(); if (!j.ok) throw new Error(j.description || "getUpdates failed");
+  const seen = new Map(); (j.result || []).forEach(u => { const m = u.channel_post || u.message || u.edited_channel_post || u.my_chat_member && u.my_chat_member.chat && { chat: u.my_chat_member.chat }; const c = m && m.chat; if (c && c.id) seen.set(String(c.id), { id: String(c.id), title: c.title || c.username || c.first_name || String(c.id), type: c.type }); }); return [...seen.values()]; }
 async function _saltPickChannel(token, prev, storeKey, testText) {
   storeKey = storeKey || SALT_KEY; testText = testText || "SALT connected \u2713 (" + MORNING_TITLE_NICE + ")";
   showToast("Asking Telegram which channels the bot can see\u2026");
@@ -30713,8 +30715,12 @@ async function _saltPickChannel(token, prev, storeKey, testText) {
     (j.result || []).forEach(u => { const m = u.channel_post || u.message || u.edited_channel_post || u.my_chat_member && u.my_chat_member.chat && { chat: u.my_chat_member.chat }; const c = m && m.chat; if (c && c.id) seen.set(String(c.id), { id: String(c.id), title: c.title || c.username || c.first_name || String(c.id), type: c.type }); });
     found = [...seen.values()];
   } catch (e) { showToast("Telegram: " + (e && e.message || e)); } finally { _remoteBusy = false; }
+  // BACKUP finds its channel by itself: with none seen yet it keeps looking for 3 minutes while you add the bot as admin, and one channel is used without asking.
+  const isBk = storeKey === "nba_tg_backup_v1", chans = () => found.filter(c => c.type === "channel" || c.type === "supergroup");
+  if (isBk && !chans().length) { _remoteBusy = true; try { for (let i = 0; i < 60 && !chans().length; i++) { if (i % 5 === 0) showToast("Looking for your channel\u2026 add the bot to it as an ADMIN now (or post anything in it). It is picked up by itself."); await new Promise(r => setTimeout(r, 3000)); try { found = await _tgSeenChats(token); } catch (e) {} } } finally { _remoteBusy = false; } }
   let chat;
-  if (found.length) {
+  if (isBk && chans().length === 1) { chat = chans()[0].id; showToast("Found your channel: " + chans()[0].title); }
+  else if (found.length) {
     // type the channel's name, like in Telegram; the id is looked up from what the bot can see. A supergroup wins over the old "group" copy of the same chat.
     const list = found.map(c => `\u2022 ${c.title}${c.type === "group" && found.some(o => o !== c && o.title === c.title && o.type === "supergroup") ? " (old copy)" : ""}`).join("\n");
     const pick = prompt(`Type the channel's name to post in. The bot can see:\n\n${list}`, found.length === 1 ? found[0].title : "");
