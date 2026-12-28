@@ -255,6 +255,7 @@ _nhlApplyTheme();
   <button class="tab-btn" onclick="switchTab('totals')">TOTALS</button>
   <button class="tab-btn" onclick="switchTab('discord')">DISCORD</button>
   <button class="tab-btn" onclick="switchTab('solo')">SOLO SOURCES</button>
+  <button class="tab-btn" onclick="switchTab('rgsolo')">RG SOLO</button>
   <button class="tab-btn" onclick="switchTab('model')" style="display:none;">MODEL</button>
   <button class="tab-btn" onclick="switchTab('expected')">EXPECTED</button>
   <button class="tab-btn" onclick="switchTab('sched')">SCHEDULE</button>
@@ -1349,12 +1350,14 @@ function switchTab(t){
   document.getElementById('totals-tab').style.display=t==='totals'?'block':'none';
   document.getElementById('discord-tab').style.display=t==='discord'?'block':'none';
   document.getElementById('solo-tab').style.display=t==='solo'?'block':'none';
+  document.getElementById('rgsolo-tab').style.display=t==='rgsolo'?'block':'none';
   document.getElementById('expected-tab').style.display=t==='expected'?'block':'none';
   document.getElementById('model-tab').style.display=t==='model'?'block':'none';
   document.getElementById('sched-tab').style.display=t==='sched'?'block':'none';
-  document.querySelectorAll('.tab-btn').forEach((b,i)=>b.classList.toggle('active',['up','res','tracker','sec','ag','totals','discord','solo','model','expected','sched'][i]===t));
+  document.querySelectorAll('.tab-btn').forEach((b,i)=>b.classList.toggle('active',['up','res','tracker','sec','ag','totals','discord','solo','rgsolo','model','expected','sched'][i]===t));
   if(t==='model') renderNhlModelTab();
   if(t==='solo') renderNhlSoloTab();
+  if(t==='rgsolo') renderNhlRgSolo();
   if(t==='expected') renderNhlExpected();
   if(t==='sched') renderNhlSchedule();
   if(t==='discord') renderNhlDiscordTab();
@@ -2927,6 +2930,171 @@ function _nhlSoloFromModel(hits) {
   if (currentTab === "solo") renderNhlSoloTab();
   return added;
 }
+// ── RG SOLO: every line where RotoGrinders alone is 5%+ at the best Pinnacle / Props Builder / FanDuel / Bet105 price on a
+// model run. First price sticks (1u flat). Rescan re-prices today's open ones: still in play = best price ≥ the price where RG is 5%.
+const NHL_RG_SOLO_EV = 5;
+let nhlRgSoloLog = [];
+try { nhlRgSoloLog = JSON.parse(localStorage.getItem("nhl_rg_solo_log") || "[]") || []; } catch (e) { nhlRgSoloLog = []; }
+function _nhlRgSoloSave() { _nhlLogSave("nhl_rg_solo_log", nhlRgSoloLog); }
+_nhlLogLoad("nhl_rg_solo_log", () => nhlRgSoloLog, v => { nhlRgSoloLog = v; if (currentTab === "rgsolo") renderNhlRgSolo(); });
+function _nhlRgPlayTo(ou, line, proj) {
+  const p = _nhlPoissonHit(ou, line, Number(proj)); if (!(p > 0)) return null;
+  const d = (1 + NHL_RG_SOLO_EV / 100) / p; if (!isFinite(d) || d <= 1) return null;
+  const b = d - 1; return b >= 1 ? Math.ceil(b * 100) : -Math.floor(100 / b);   // rounded to the safe side
+}
+function _nhlRgEv(ou, line, proj, price) { const d = oddsToDecimal(price), p = _nhlPoissonHit(ou, line, Number(proj)); return d == null || !(p > 0) ? null : Math.round((p * d - 1) * 1000) / 10; }
+function _nhlRgSoloFromModel(hits) {
+  let added = 0; const keys = [];
+  (hits || []).filter(h => h.src === "rg" && h.ev >= NHL_RG_SOLO_EV && !_nhlPsRejected(h.player)).forEach(h => {
+    const key = nn(h.player) + "|" + h.gameDateIso + "|" + h.ou + "|" + Number(h.line);
+    if (nhlRgSoloLog.some(x => x.key === key)) return;   // first price sticks
+    nhlRgSoloLog.push({ key, player: h.player, game: h.game, home: h.home, away: h.away, team: "", gameDateIso: h.gameDateIso, ou: h.ou, line: Number(h.line), stat: "SOG",
+      odds: h.odds, book: h.book, ev: h.ev, proj: h.proj, playTo: _nhlRgPlayTo(h.ou, h.line, h.proj), at: new Date().toISOString(), result: "pending", actual: null });
+    added++; keys.push(key);
+  });
+  if (added) { _nhlRgSoloSave(); if (currentTab === "rgsolo") renderNhlRgSolo(); showNhlToast(`RG Solo: ${added} new 5%+ line${added === 1 ? "" : "s"}`); }
+  return keys;
+}
+let _nhlRgGrading = false, _nhlRgScanning = false;
+async function gradeNhlRgSolo(manual) {
+  if (_nhlRgGrading) return 0; _nhlRgGrading = true; let n = 0;
+  try { n = await _nhlGradeShadowLog(nhlRgSoloLog); } finally { _nhlRgGrading = false; }
+  if (n) { _nhlRgSoloSave(); if (currentTab === "rgsolo") renderNhlRgSolo(); }
+  if (manual) showNhlToast(n ? `${n} RG Solo line${n === 1 ? "" : "s"} graded` : "Nothing new to grade");
+  return n;
+}
+// Fresh price for one RG Solo line → x.now (still in play = best price at or above play-to). Returns the live entry.
+async function _nhlRgReprice(x) {
+  const hints = x.home ? [x.home, x.away] : String(x.game || "").split("@").map(t => t.trim());
+  let proj = Number(x.proj);
+  try { const cur = _nhlModelCsvProj("rg", x.player, hints[0], hints[1]); if (cur != null) proj = cur; } catch (e) {}
+  const pt = _nhlRgPlayTo(x.ou, x.line, proj);
+  const live = await _nhlLiveBookFor(x.player, x.line, x.ou, x.gameDateIso, hints);
+  const good = (live && live.allBooks || []).filter(b => !b.alt && b.price != null && pt != null && Number(b.price) >= pt && (!b.isExch || _nhlExchDeepEnough(b, pt)))
+    .sort((a, b) => b.price - a.price).filter((b, i, arr) => arr.findIndex(z => z.book === b.book) === i).map(b => ({ book: b.book, price: Number(b.price), ev: _nhlRgEv(x.ou, x.line, proj, b.price) }));
+  x.now = { at: Date.now(), proj, playTo: pt, price: live ? live.price : null, book: live ? live.book : null, ev: live ? _nhlRgEv(x.ou, x.line, proj, live.price) : null,
+    inPlay: !!(live && pt != null && live.price >= pt), good };
+  return live;
+}
+// RG Solo → Nick's channel: the Nick card with an "RG SOLO" banner, only lines still at 5%+ right now.
+// opts.auto (after a model run): just opts.keys not sent to Nick today, no popups. Manual: today's open ones not sent yet (asks to resend if none).
+let _nhlRgSending = false;
+async function sendNhlRgSoloNick(opts) {
+  opts = opts || {}; const auto = !!opts.auto;
+  if (_nhlRgSending) return; if (auto && !_nhlNickHook()) return;
+  if (!auto && !_nhlNickHookAsked()) setNhlNickWebhook();
+  if (!_nhlNickHook()) { if (!auto) alert("Set Nick's webhook first (DISCORD tab)."); return; }
+  const iso = _ymdLocal(new Date());
+  let list = nhlRgSoloLog.filter(x => x.result === "pending" && x.gameDateIso === iso);
+  if (auto) { const want = new Set(opts.keys || []); list = list.filter(x => want.has(x.key) && x.sentNick !== iso); }
+  else { const fresh = list.filter(x => x.sentNick !== iso); if (!fresh.length && list.length && !confirm("Every open RG Solo line already went to Nick today. Send them all again?")) return; if (fresh.length) list = fresh; }
+  if (!list.length) { if (!auto) alert("No open RG Solo lines today."); return; }
+  _nhlRgSending = true;
+  const btn = document.getElementById("rg-nick-btn"), orig = btn ? btn.textContent : ""; if (btn) { btn.disabled = true; btn.textContent = "Refreshing odds…"; }
+  const holder = document.createElement("div"); holder.style.cssText = "position:fixed;left:-9999px;top:0;pointer-events:none;"; document.body.appendChild(holder);
+  try {
+    delete _nhlLiveLineCache[iso];
+    const picks = [];
+    for (const x of list) {
+      const live = await _nhlRgReprice(x);
+      if (!live || !x.now.inPlay) continue;
+      picks.push({ id: x.key, _rgKey: x.key, rgSolo: true, player: x.player, game: x.game, team: "", date: x.gameDateIso + "T12:00:00", ou: x.ou, line: x.line, stat: "SOG",
+        odds: live.price, book: live.book, allBooks: live.allBooks || [], sourceProjs: { rg: x.now.proj }, sourceEvs: { rg: x.now.ev }, playTo: x.now.playTo, fair: null });
+    }
+    _nhlRgSoloSave(); if (currentTab === "rgsolo") renderNhlRgSolo();
+    if (!picks.length) { if (!auto) alert("None of today's RG Solo lines are still at 5%+ right now — nothing sent."); return; }
+    if (btn) btn.textContent = "Building…";
+    holder.innerHTML = await _buildNhlCard(picks, "nick", { rg: true });
+    const h2c = await _ensureHtml2CanvasNhl();
+    try { await Promise.all(["400 12px Sora", "800 22px Sora", "700 12px 'IBM Plex Mono'"].map(f => document.fonts.load(f))); await document.fonts.ready; } catch (e) {}
+    const canvas = await h2c(holder.firstElementChild, { backgroundColor: "#ffffff", scale: 2, logging: false, useCORS: true, allowTaint: false });
+    const blob = await new Promise(res => canvas.toBlob(res, "image/png")); if (!blob) throw new Error("no image produced");
+    if (btn) btn.textContent = "Posting…";
+    await _nhlPostToDiscord(blob, "**RG Solo**", { url: _nhlNickHook(), role: _nhlNickRole() });
+    picks.forEach(p => { const x = nhlRgSoloLog.find(y => y.key === p._rgKey); if (x) x.sentNick = iso; });
+    _nhlRgSoloSave(); if (currentTab === "rgsolo") renderNhlRgSolo();
+    showNhlToast(`Posted ${picks.length} RG Solo to Nick ✓`);
+  } catch (e) {
+    console.warn("[NHL RG solo] Nick send", e);
+    if (auto) showNhlToast("RG Solo auto-send to Nick failed (" + (e && e.message) + ") — hit Send to Nick on RG SOLO"); else alert("Couldn't post RG Solo to Nick: " + (e && e.message));
+  } finally {
+    holder.remove(); _nhlRgSending = false;
+    if (btn) { btn.textContent = orig; btn.disabled = false; }
+  }
+}
+// Rescan: fresh prices for today's open lines (and RG's current projection if a newer RG file is loaded).
+async function rescanNhlRgSolo() {
+  if (_nhlRgScanning) return; _nhlRgScanning = true;
+  const btn = document.getElementById("rg-rescan-btn"); if (btn) { btn.disabled = true; btn.textContent = "Rescanning…"; }
+  const iso = _ymdLocal(new Date()); let n = 0;
+  try {
+    delete _nhlLiveLineCache[iso];
+    for (const x of nhlRgSoloLog.filter(y => y.result === "pending" && y.gameDateIso === iso)) { await _nhlRgReprice(x); n++; }
+    _nhlRgSoloSave();
+  } catch (e) { console.warn("[NHL RG solo] rescan", e); showNhlToast("Rescan failed: " + (e && e.message)); }
+  finally { _nhlRgScanning = false; }
+  renderNhlRgSolo();
+  if (n) { const ok = nhlRgSoloLog.filter(y => y.result === "pending" && y.gameDateIso === iso && y.now && y.now.inPlay).length; showNhlToast(`Rescanned ${n}: ${ok} still at 5%+`); }
+  else showNhlToast("No open RG Solo lines today");
+}
+function _nhlRgSoloClearOpen() {
+  const n = nhlRgSoloLog.filter(x => x.result === "pending").length; if (!n) { showNhlToast("No open RG Solo lines"); return; }
+  if (!confirm(`Clear ${n} open RG Solo line${n === 1 ? "" : "s"}? Graded ones stay.`)) return;
+  nhlRgSoloLog = nhlRgSoloLog.filter(x => x.result !== "pending"); _nhlRgSoloSave(); renderNhlRgSolo();
+}
+function renderNhlRgSolo() {
+  const el = document.getElementById("rgsolo-tab"); if (!el) return;
+  const iso = _ymdLocal(new Date()), am = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + v;
+  const c = v => v > 0 ? "#22c55e" : v < 0 ? "#f87171" : "#fff";
+  const f = { pl: x => x.result === "hit" ? _nhlSoloWin(x) : x.result === "miss" ? -1 : 0, stake: () => 1 };
+  const all = _nhlDashRow("All", nhlRgSoloLog, f);
+  const open = nhlRgSoloLog.filter(x => x.result === "pending" && x.gameDateIso >= iso).sort((a, b) => b.ev - a.ev);
+  const kpis = _nhlDashKpis([
+    ["Record", `${all.w}-${all.l}`, all.w + all.l ? (all.w / (all.w + all.l) * 100).toFixed(1) + "% win" : "", "#fff"],
+    ["Units", `${all.pl >= 0 ? "+" : ""}${all.pl.toFixed(2)}u`, "1u flat", c(all.pl)],
+    ["ROI", all.staked ? `${all.pl >= 0 ? "+" : ""}${(all.pl / all.staked * 100).toFixed(1)}%` : "—", `${all.w + all.l} graded`, c(all.pl)],
+    ["Today open", open.length, open.some(x => x.now) ? `${open.filter(x => x.now && x.now.inPlay).length} still 5%+` : "hit Rescan", open.length ? "#00aaff" : "#fff"],
+  ]);
+  const td = (h, st) => `<td style="padding:7px 9px;${st || ""}">${h}</td>`;
+  const bet = x => `<b style="color:${x.ou === "over" ? "#fb923c" : "#38bdf8"};">${x.ou === "over" ? "O" : "U"} ${x.line}</b>`;
+  const openRows = open.map(x => {
+    const nw = x.now, ago = nw ? Math.round((Date.now() - nw.at) / 60000) : null;
+    const status = (!nw ? `<span style="color:#9fb8d6;">not rescanned</span>` : nw.inPlay ? `<b style="color:#22c55e;">✓ still 5%+</b>` : `<b style="color:#f87171;">✗ out</b>`)
+      + (x.sentNick === iso ? `<div style="font-size:10px;color:#2dd4bf;margin-top:2px;">sent to Nick</div>` : "");
+    const goodAt = nw ? (nw.good.length ? nw.good.map(g => `<div style="white-space:nowrap;"><span style="color:#fff;">${escapeHtmlBasic(g.book)}</span> <span style="color:#9fb8d6;">${am(g.price)}</span> <b style="color:${c(g.ev)};">${g.ev >= 0 ? "+" : ""}${g.ev}%</b></div>`).join("") : `<span style="color:#f87171;">none at play-to</span>`) : "";
+    return `<tr style="border-top:1px solid #0d2035;">${td(`<span style="display:inline-flex;align-items:center;gap:7px;">${tableHeadshotHtmlNhl(x.player, 22)}<b style="color:#fff;">${escapeHtmlBasic(x.player)}</b></span><div style="font-size:11px;color:#7ab3e0;">${escapeHtmlBasic(x.game || "")}</div>`)}
+      ${td(bet(x), "text-align:center;")}
+      ${td(`${am(x.odds)} <span style="color:#9fb8d6;font-size:11px;">${escapeHtmlBasic(x.book || "")}</span><div style="font-size:11px;color:#22c55e;">+${x.ev}%</div>`, "text-align:center;white-space:nowrap;")}
+      ${td(`${Number(x.proj).toFixed(2)}${nw && Math.abs(nw.proj - x.proj) > 0.005 ? ` <span style="color:#eab308;">→ ${nw.proj.toFixed(2)}</span>` : ""}`, "text-align:center;font-family:'IBM Plex Mono',monospace;")}
+      ${td(`<b style="color:#fff;">${am(nw ? nw.playTo : x.playTo)}</b>`, "text-align:center;")}
+      ${td(nw ? `${am(nw.price)} <span style="color:#9fb8d6;font-size:11px;">${escapeHtmlBasic(nw.book || "—")}</span>${nw.ev != null ? `<div style="font-size:11px;color:${c(nw.ev - NHL_RG_SOLO_EV)};">${nw.ev >= 0 ? "+" : ""}${nw.ev}%</div>` : ""}<div style="font-size:10px;color:#6b7f99;">${ago} min ago</div>` : "—", "text-align:center;white-space:nowrap;")}
+      ${td(status, "text-align:center;")}${td(goodAt, "font-size:12px;")}</tr>`;
+  }).join("");
+  const hist = nhlRgSoloLog.filter(x => x.result !== "pending").sort((a, b) => (b.gameDateIso || "").localeCompare(a.gameDateIso || "")).slice(0, 150);
+  const histRows = hist.map(x => `<tr style="border-top:1px solid #0d2035;">${td(x.gameDateIso.slice(5).replace("-", "/"), "color:#9fb8d6;")}${td(`<b style="color:#fff;">${escapeHtmlBasic(x.player)}</b>`)}${td(bet(x), "text-align:center;")}${td(`${am(x.odds)} <span style="color:#9fb8d6;font-size:11px;">${escapeHtmlBasic(x.book || "")}</span>`, "text-align:center;")}${td("+" + x.ev + "%", "text-align:center;color:#22c55e;")}${td(x.actual != null ? x.actual : "—", "text-align:center;")}${td(x.result === "hit" ? `<b style="color:#22c55e;">W +${_nhlSoloWin(x).toFixed(2)}u</b>` : x.result === "miss" ? `<b style="color:#f87171;">L -1u</b>` : `<span style="color:#9fb8d6;">${x.result}</span>`, "text-align:center;")}</tr>`).join("");
+  const th = t => `<th style="padding:7px 9px;font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:#9fb8d6;text-align:center;white-space:nowrap;">${t}</th>`;
+  const buckets = NHL_SOLO_BUCKETS.filter(b => b[2] > NHL_RG_SOLO_EV).map(([l, lo, hi]) => [lo < NHL_RG_SOLO_EV ? "5-10%" : l, Math.max(lo, NHL_RG_SOLO_EV), hi]);
+  const side = r => r.w + r.l ? `${r.w}-${r.l} <b style="color:${c(r.pl)};">${r.pl >= 0 ? "+" : ""}${r.pl.toFixed(2)}u</b>` : "—";
+  const bk = _nhlDashTable("By edge", buckets.map(([l, lo, hi]) => { const set = nhlRgSoloLog.filter(x => x.ev >= lo && x.ev < hi);
+    return Object.assign(_nhlDashRow(l, set, f), { ov: _nhlDashRow("", set.filter(x => x.ou === "over"), f), un: _nhlDashRow("", set.filter(x => x.ou !== "over"), f) }); }),
+    { keepOrder: true, open: true, cols: [{ head: '<span style="color:#fb923c;">Over</span>', html: r => side(r.ov) }, { head: '<span style="color:#38bdf8;">Under</span>', html: r => side(r.un) }] });
+  const btn = "border-radius:6px;padding:7px 14px;font-size:13px;font-weight:700;cursor:pointer;";
+  el.innerHTML = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+      <span style="font-size:16px;font-weight:800;color:#fff;">RG Solo — RotoGrinders ${NHL_RG_SOLO_EV}%+ on its own</span>
+      <button id="rg-rescan-btn" onclick="rescanNhlRgSolo()" style="background:#00aaff;border:none;color:#04111f;${btn}">↻ Rescan today</button>
+      <button id="rg-nick-btn" onclick="sendNhlRgSoloNick()" style="background:#0d9488;border:none;color:#fff;${btn}">Send to Nick</button>
+      <button onclick="gradeNhlRgSolo(true)" style="background:#0a1628;border:1px solid #0d2035;color:#fff;${btn}">Grade now</button>
+      <button onclick="_nhlRgSoloClearOpen()" style="background:transparent;border:1px solid #f8717155;color:#f87171;${btn}">Clear open</button></div>
+    <div style="font-size:12px;color:#9fb8d6;margin-bottom:12px;">Logged on every model run (Run SOG Blend): each main line where RG's projection is ${NHL_RG_SOLO_EV}%+ at the best Pinnacle / Props Builder / FanDuel / Bet105 price — first price sticks, 1u flat. Play to = the worst price that still keeps RG at ${NHL_RG_SOLO_EV}%. Rescan re-prices today's open lines (and uses a newer RG file's projection if you've loaded one). New lines auto-post to Nick's channel right after the run (card says RG SOLO) — only the ones still at ${NHL_RG_SOLO_EV}%+ at that moment; Send to Nick posts any open ones not sent yet.</div>
+    <div class="ddash" style="margin-top:0;">${kpis}
+    <div class="dpanel wide" style="margin-bottom:12px;padding:0;overflow:auto;"><div class="dhead" style="padding:10px 14px;"><span>Today's open · ${open.length}</span></div>
+      ${open.length ? `<table style="width:100%;border-collapse:collapse;font-size:13px;color:#fff;"><thead><tr>${["Player", "Bet", "Logged", "RG proj", "Play to", "Now (best)", "Status", "Good at"].map(th).join("")}</tr></thead><tbody>${openRows}</tbody></table>`
+        : `<div style="padding:14px;color:#9fb8d6;font-size:13px;">No open RG ${NHL_RG_SOLO_EV}%+ lines today — they show up after a model run.</div>`}</div>
+    <div class="dgrid two">${bk}
+      <div class="dpanel" style="padding:0;overflow:auto;max-height:520px;"><div class="dhead" style="padding:10px 14px;"><span>Graded · last ${hist.length}</span></div>
+        ${hist.length ? `<table style="width:100%;border-collapse:collapse;font-size:12px;color:#fff;"><thead><tr>${["Date", "Player", "Bet", "Odds", "EV", "SOG", "Result"].map(th).join("")}</tr></thead><tbody>${histRows}</tbody></table>` : `<div style="padding:14px;color:#9fb8d6;font-size:13px;">Nothing graded yet.</div>`}</div>
+    </div></div>`;
+}
 async function gradeNhlSoloLog(manual) {
   if (_nhlSoloGrading) return 0;
   _nhlSoloGrading = true;
@@ -3375,7 +3543,7 @@ async function runNhlModel(opts) {
         if (d4 == null) continue;
         have.forEach(src => {
           const ev = Math.round((_nhlPoissonHit(ou, line, projs[src]) * d4 - 1) * 1000) / 10;
-          if (ev >= NHL_SOLO_MIN_EV) soloHits.push({ src, player, game: away + " @ " + home, gameDateIso: iso, ou, line, odds: four.price, book: four.book, ev, proj: projs[src] });
+          if (ev >= NHL_SOLO_MIN_EV) soloHits.push({ src, player, game: away + " @ " + home, home, away, gameDateIso: iso, ou, line, odds: four.price, book: four.book, ev, proj: projs[src] });
         });
       }
       {
@@ -3467,6 +3635,7 @@ async function runNhlModel(opts) {
     if (opts.preview) { _nhlModelPreview = true; showNhlToast(`Check: ${rows.length} play${rows.length === 1 ? "" : "s"} at current prices — nothing logged`); return; }
     _nhlModelPreview = false;
     _nhlSoloFromModel(soloHits);
+    try { const rgKeys = _nhlRgSoloFromModel(soloHits); if (rgKeys.length) setTimeout(() => sendNhlRgSoloNick({ auto: true, keys: rgKeys }).catch(e => console.warn("[NHL RG solo] auto Nick", e && e.message)), 1500); } catch (e) { console.warn("[NHL RG solo]", e && e.message); }
     // Log today's picks (first run's price sticks, like a real bet).
     const logBefore = nhlModelLog.length;
     rows.forEach(r => {
@@ -4261,6 +4430,7 @@ function _nhlStartAutoGradePolling() {
   const tick = () => {
     if (!agRunning && bets.some(b => b.result === "pending")) runAutoGrade({ silent: true });
     gradeNhlSoloLog().catch(e => console.warn("[NHL solo] grade", e && e.message));
+    gradeNhlRgSolo().catch(e => console.warn("[NHL RG solo] grade", e && e.message));
     gradeNhlModelLog().catch(e => console.warn("[NHL model] grade", e && e.message));
     runNhlClvCapture({ silent: true }).catch(() => {});
     nhlBackfillCrossTimes().catch(() => {});
@@ -6173,7 +6343,8 @@ async function _buildNhlCard(picks, mode, cardOpts) {
     // Nick's card: our settled record + units on this exact line and side (e.g. every Under 2.5 we've bet), under the line.
     const lsRec = (() => {
       if (!forNick) return "";
-      const st = bets.filter(x => !!x.sec === !!b.sec && (x.stat === "SOG" || !x.stat) && (x.result === "hit" || x.result === "miss") && Number(x.line) === Number(b.line) && (x.ou === "over") === (b.ou === "over"));
+      const st = b.rgSolo ? nhlRgSoloLog.filter(x => (x.result === "hit" || x.result === "miss") && Number(x.line) === Number(b.line) && (x.ou === "over") === (b.ou === "over")).map(x => ({ result: x.result, toWin: _nhlSoloWin(x), stake: 1 }))
+        : bets.filter(x => !!x.sec === !!b.sec && (x.stat === "SOG" || !x.stat) && (x.result === "hit" || x.result === "miss") && Number(x.line) === Number(b.line) && (x.ou === "over") === (b.ou === "over"));
       if (!st.length) return `<div style="font-size:10px;color:#94a3b8;margin-top:5px;white-space:nowrap;">new spot</div>`;
       const w = st.filter(x => x.result === "hit").length, pl = st.reduce((a, x) => a + (x.result === "hit" ? Number(x.toWin) || 0 : -(Number(x.stake) || 0)), 0);
       const col = pl > 0 ? "#16a34a" : pl < 0 ? "#dc2626" : "#64748b";
@@ -6295,9 +6466,10 @@ async function _buildNhlCard(picks, mode, cardOpts) {
     <div style="display:inline-block;min-width:520px;background:${cardBg};padding:14px;font-family:'Sora',sans-serif;box-sizing:border-box;">
       <div style="position:relative;text-align:center;padding:0 110px;margin-bottom:10px;">
         <div style="font-size:22px;white-space:nowrap;font-weight:800;color:#0f172a;letter-spacing:.04em;">${new Date().toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }).toUpperCase()} <span style="font-size:16px;margin-left:14px;${forNick ? "color:#2563eb;" : ""}">${picks.length}${cardOpts.newOnly ? " NEW" : ""} PROP${picks.length === 1 ? "" : "S"}</span></div>
-        <div style="position:absolute;left:0;top:50%;transform:translateY(-50%);font-size:11px;font-weight:800;color:${cardOpts.sec ? "#a78bfa" : forNick ? "#64748b" : "#2563eb"};letter-spacing:.12em;white-space:nowrap;">${cardOpts.sec ? "SECONDARY" : "NHL MODEL"}</div>
+        <div style="position:absolute;left:0;top:50%;transform:translateY(-50%);font-size:11px;font-weight:800;color:${cardOpts.rg ? "#2dd4bf" : cardOpts.sec ? "#a78bfa" : forNick ? "#64748b" : "#2563eb"};letter-spacing:.12em;white-space:nowrap;">${cardOpts.rg ? "RG SOLO" : cardOpts.sec ? "SECONDARY" : "NHL MODEL"}</div>
         <div style="position:absolute;right:0;top:50%;transform:translateY(-50%);font-size:13px;font-weight:800;color:#0f172a;letter-spacing:.06em;white-space:nowrap;">${gamesTag}</div>
       </div>
+      ${cardOpts.rg ? `<div style="text-align:center;margin:-4px 0 10px;"><span style="display:inline-block;background:#0d9488;color:#fff;font-size:13px;font-weight:800;letter-spacing:.14em;padding:5px 16px;border-radius:999px;">RG SOLO · ROTOGRINDERS ${NHL_RG_SOLO_EV}%+</span></div>` : ""}
       ${cardOpts.sec ? `<div style="text-align:center;margin:-4px 0 10px;"><span style="display:inline-block;background:#7c3aed;color:#fff;font-size:13px;font-weight:800;letter-spacing:.14em;padding:5px 16px;border-radius:999px;">SECONDARY MODEL</span></div>` : ""}
       <div style="border-radius:24px;padding:8px 16px 10px;background:#eef2f7;border:1px solid #dfe5ee;">
       <table style="width:100%;border-collapse:separate;border-spacing:0 12px;">
@@ -7877,6 +8049,7 @@ function scheduleNextTickerRefresh() {
   <div id="totals-tab" style="display:none;"></div>
   <div id="discord-tab" style="display:none;padding:24px 32px;"></div>
   <div id="solo-tab" style="display:none;padding:24px 32px;"></div>
+  <div id="rgsolo-tab" style="display:none;padding:24px 32px;"></div>
   <div id="expected-tab" style="display:none;padding:24px 32px;"></div>
   <div id="sched-tab" style="display:none;padding:24px 32px;"></div>
   <div id="model-tab" style="display:none;padding:24px 32px;"></div>
