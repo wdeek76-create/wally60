@@ -3046,7 +3046,7 @@ const NHL_COMBO_KEY = "nhl_solo_combo_v1";
 // In memory first (storage is often full on this browser — a failed save must never undo your picks); saved copy is a bonus.
 let _nhlComboMem = null;
 function _nhlComboSave(c) { _nhlComboMem = JSON.parse(JSON.stringify(c)); try { localStorage.setItem(NHL_COMBO_KEY, JSON.stringify(c)); } catch (e) {} }
-function _nhlComboCfg() { if (_nhlComboMem) return JSON.parse(JSON.stringify(_nhlComboMem)); try { return Object.assign({ min: {}, max: {}, side: "all", minN: 15, sort: "pl", size: "all", only: false, rside: "all", use: {} }, JSON.parse(localStorage.getItem(NHL_COMBO_KEY) || "{}")); } catch (e) { return { min: {}, max: {}, side: "all", minN: 15, sort: "pl", size: "all", only: false, rside: "all", use: {} }; } }
+function _nhlComboCfg() { if (_nhlComboMem) return JSON.parse(JSON.stringify(_nhlComboMem)); try { return Object.assign({ min: {}, max: {}, side: "all", minN: 15, sort: "pl", size: "all", only: false, rside: "all", use: {}, rmin: {}, rmax: {} }, JSON.parse(localStorage.getItem(NHL_COMBO_KEY) || "{}")); } catch (e) { return { min: {}, max: {}, side: "all", minN: 15, sort: "pl", size: "all", only: false, rside: "all", use: {}, rmin: {}, rmax: {} }; } }
 // Changes are held as a draft until Apply — nothing recalculates while you're picking.
 let _nhlComboDraft = null;
 function _nhlComboSet(path, val) {
@@ -3103,22 +3103,28 @@ function _nhlComboHtml() {
   const bands = [["1–3", 1, 3], ["3–5", 3, 5], ["5–10", 5, 10], ["10+", 10, Infinity], ["1+", 1, Infinity], ["3+", 3, Infinity]];
   const rSideOk = L => cfg.rside === "all" || (cfg.rside === "over") === (L.ou === "over");
   const lines = all.filter(rSideOk), out = [];
-  const useK = srcK.filter(k => cfg.use && cfg.use[k]);   // sources picked for the ranking (none picked = all four)
+  // A source is picked when it's ticked or has a % set. Picked sources: only combos with exactly those sources together.
+  // A % set on a source locks it to that range; blank = it runs through every edge bucket.
+  const rmin = cfg.rmin || {}, rmax = cfg.rmax || {};
+  const fixedOf = k => rmin[k] != null || rmax[k] != null ? [`${rmin[k] != null ? rmin[k] : 1}${rmax[k] != null ? "–" + rmax[k] : "+"}`, rmin[k] != null ? rmin[k] : -Infinity, rmax[k] != null ? rmax[k] : Infinity] : null;
+  const useK = srcK.filter(k => (cfg.use && cfg.use[k]) || fixedOf(k));
   const combos = []; for (let mask = 1; mask < 16; mask++) combos.push(srcK.filter((_, i) => mask & (1 << i)));
   combos.forEach(cmb => {
-    if (cfg.size !== "all" && cmb.length !== Number(cfg.size)) return;
-    if (useK.length && !cmb.every(k => useK.includes(k))) return;
+    if (useK.length) { if (cmb.length !== useK.length || !cmb.every(k => useK.includes(k))) return; }
+    else if (cfg.size !== "all" && cmb.length !== Number(cfg.size)) return;
     const base = lines.filter(L => cmb.every(k => L.evs[k] != null));
     const walk = (i, picks) => {
       if (i === cmb.length) {
         const set2 = base.filter(L => picks.every((b, j) => L.evs[cmb[j]] >= b[1] && L.evs[cmb[j]] < b[2]));
         const r = _nhlComboStats(set2), n = r.w + r.l;
         if (n >= (Number(cfg.minN) || 1)) out.push({ label: picks.map((b, j) => `${_NHL_SRC_TAG[cmb[j]]} ${b[0]}%`).join(" + "), r, n, roi: r.pl / n * 100, k: cmb.length,
+          picks: picks.map((b, j) => [cmb[j], isFinite(b[1]) ? b[1] : null, isFinite(b[2]) ? b[2] : null]),
           sig: set2.map(L => lines.indexOf(L)).join(","), wide: picks.filter(b => b[2] === Infinity).length,
           ov: _nhlComboStats(set2.filter(L => L.ou === "over")), un: _nhlComboStats(set2.filter(L => L.ou !== "over")) });
         return;
       }
-      bands.forEach(b => walk(i + 1, picks.concat([b])));
+      const fx = fixedOf(cmb[i]);
+      (fx ? [fx] : bands).forEach(b => walk(i + 1, picks.concat([b])));
     };
     walk(0, []);
   });
@@ -3129,18 +3135,19 @@ function _nhlComboHtml() {
   const shown = out.slice(0, 60);
   const table = `<div class="dpanel wide" id="nhl-combo-rank" style="padding:14px 16px;margin-top:14px;"><div class="dhead"><span>Every which way — ${out.length} combos with ${cfg.minN}+ graded${cfg.rside !== "all" ? ` · ${cfg.rside}s` : ""}${useK.length ? ` · ${useK.map(k => _NHL_SRC_TAG[k]).join(" / ")}` : ""}</span><button class="dbtn" data-noshot onclick="_nhlCopyElImage('nhl-combo-rank', this, 'nhl-combos')">📷 Copy image</button></div>
     <div data-noshot style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:13px;color:#fff;margin-bottom:10px;">
-      Use ${srcK.map(k => `<label style="display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border:1px solid ${cfg.use && cfg.use[k] ? "#00aaff" : "#0d2035"};border-radius:6px;cursor:pointer;"><input type="checkbox" ${cfg.use && cfg.use[k] ? "checked" : ""} onchange="_nhlComboSet('use.${k}', this.checked ? 1 : '');this.parentNode.style.borderColor=this.checked?'#00aaff':'#0d2035';">${_NHL_SRC_TAG[k]}</label>`).join("")}
-      <span style="color:#9fb8d6;">(none ticked = all)</span>
-      How many ${sel("size", [["all", "Any"], ["1", "1"], ["2", "2"], ["3", "3"], ["4", "All 4"]])}
+      <div style="flex-basis:100%;display:flex;flex-wrap:wrap;gap:10px;align-items:center;">${srcK.map(k => { const on = (cfg.use && cfg.use[k]) || rmin[k] != null || rmax[k] != null;
+        const box = (kind, v) => `<input type="number" step="0.5" value="${v != null ? v : ""}" placeholder="${kind === "rmin" ? "min" : "max"}" onchange="_nhlComboSet('${kind}.${k}', this.value)" style="width:56px;background:#060b14;border:1px solid #0d2035;border-radius:6px;color:#fff;padding:5px 6px;font-size:13px;">`;
+        return `<span style="display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border:1px solid ${on ? "#00aaff" : "#0d2035"};border-radius:8px;"><label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:700;"><input type="checkbox" ${on ? "checked" : ""} onchange="_nhlComboSet('use.${k}', this.checked ? 1 : '');if(!this.checked){_nhlComboSet('rmin.${k}','');_nhlComboSet('rmax.${k}','');this.closest('span').querySelectorAll('input[type=number]').forEach(i=>i.value='');}this.closest('span').style.borderColor=this.checked?'#00aaff':'#0d2035';">${_NHL_SRC_TAG[k]}</label>${box("rmin", rmin[k])}<span style="color:#9fb8d6;">–</span>${box("rmax", rmax[k])}<span style="color:#9fb8d6;">%</span></span>`; }).join("")}
+      <span style="color:#9fb8d6;font-size:12px;">Tick sources → only combos with all of them together. % blank = every bucket; % set = locked to that range. Nothing ticked = every combo.</span></div>
+      ${useK.length ? "" : `How many ${sel("size", [["all", "Any"], ["1", "1"], ["2", "2"], ["3", "3"], ["4", "All 4"]])}`}
       Side ${sel("rside", [["all", "Overs + unders"], ["over", "Overs"], ["under", "Unders"]])}
       Min graded <input type="number" min="1" value="${cfg.minN}" onchange="_nhlComboSet('minN', Number(this.value) || 1)" style="width:60px;background:#060b14;border:1px solid #0d2035;border-radius:6px;color:#fff;padding:6px 8px;font-size:13px;">
       Sort ${sel("sort", [["pl", "Units"], ["roi", "ROI"], ["n", "Sample size"], ["worst", "Worst units"]])}
       <button class="dbtn nhl-combo-apply" onclick="_nhlComboApplyDraft()" style="font-weight:800;">Confirm</button>
-      <span style="color:#9fb8d6;">other sources unconstrained · top 60</span>
+      <span style="color:#9fb8d6;">unpicked sources unconstrained · top 60</span>
     </div>
     <table class="dtable"><thead><tr><th style="text-align:left;">Combo</th><th>W-L</th><th>Win</th><th>Units</th><th>ROI</th>${cfg.rside === "all" ? '<th style="color:#fb923c;">Overs</th><th style="color:#38bdf8;">Unders</th>' : ""}<th></th></tr></thead><tbody>
-    ${shown.length ? shown.map(x => { const sets = x.label.split(" + ").map(t => { const [tag, band] = t.split(" "); const key = Object.keys(_NHL_SRC_TAG).find(k => _NHL_SRC_TAG[k] === tag); const b = bands.find(bb => bb[0] + "%" === band); return [key, b]; });
-      const js = `_nhlComboApply(${JSON.stringify(sets.map(([k, b]) => [k, b[1], b[2] === Infinity ? null : b[2]])).replace(/"/g, "&quot;")})`;
+    ${shown.length ? shown.map(x => { const js = `_nhlComboApply(${JSON.stringify(x.picks).replace(/"/g, "&quot;")})`;
       return `<tr><td class="dl">${x.label}</td><td class="dn">${x.r.w}-${x.r.l}</td><td class="dn">${(x.r.w / x.n * 100).toFixed(0)}%</td><td class="dn" style="color:${c(x.r.pl)};font-weight:800;">${x.r.pl >= 0 ? "+" : ""}${x.r.pl.toFixed(2)}u</td><td class="dn" style="color:${c(x.roi)};">${x.roi >= 0 ? "+" : ""}${x.roi.toFixed(1)}%</td>${cfg.rside === "all" ? [x.ov, x.un].map(r => { const n = r.w + r.l; return `<td class="dn" style="white-space:nowrap;">${n ? `${r.w}-${r.l} <b style="color:${c(r.pl)};">${r.pl >= 0 ? "+" : ""}${r.pl.toFixed(1)}u</b> <span style="color:${c(r.pl)};font-size:11px;">${(r.pl / n * 100 >= 0 ? "+" : "")}${(r.pl / n * 100).toFixed(0)}%</span>` : '<span style="color:#3b4b63;">—</span>'}</td>`; }).join("") : ""}<td class="dn" data-noshot><button class="dbtn" onclick="${js}">try</button></td></tr>`; }).join("")
       : `<tr><td colspan="8" class="dempty">No combo has ${cfg.minN}+ graded lines — lower Min graded.</td></tr>`}
     </tbody></table>
@@ -3168,7 +3175,7 @@ async function _nhlCopyElImage(id, btn, name) {
 function _nhlComboApply(sets) {
   _nhlComboDraft = null;
   const c = _nhlComboCfg(); c.min = {}; c.max = {}; c.only = false; c.side = c.rside || "all";
-  sets.forEach(([k, lo, hi]) => { c.min[k] = lo; if (hi != null) c.max[k] = hi; });
+  sets.forEach(([k, lo, hi]) => { c.min[k] = lo != null ? lo : -99; if (hi != null) c.max[k] = hi; });
   _nhlComboSave(c);
   renderNhlSoloTab();
   const p = document.getElementById("nhl-combo-builder"); if (p) p.scrollIntoView({ behavior: "smooth", block: "center" });
