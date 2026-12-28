@@ -105,3 +105,4 @@ STORAGE BUTTON
 * Sent tab → 📤 Post recap: pick Partners Discord, Nick Discord and/or Telegram (the ones set up are ticked).
 * Weekly 📋 (Ensemble): copies the week recap AND posts it straight to Nick's Discord + Telegram (whichever are set up), no confirm.
 * ✈️ Telegram: leave the channel box empty and the tracker finds the channel itself (bot must be admin + one message posted in the channel).
+* Dashboard → Odds Buckets: record/P&L/ROI by logged price (-200 or shorter … +200 or longer), all + Over/Under, with break-even win % per bucket. Ensemble dashboard = the main model's picks (same filters as the rest of the dashboard).
