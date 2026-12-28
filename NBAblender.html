@@ -30602,17 +30602,24 @@ async function _remoteLineups() { _remoteModel("tip"); const X = window._lxExt, 
   let prev = null; try { prev = _lineupSnap(); } catch (e) {}
   await _remoteReply("Updating lineups\u2026 this takes up to a minute.");
   try { await _remoteRun(() => lineupExtUpdate()); } catch (e) {}
-  const L = ["\ud83e\ude7a Lineup check", plain(X.last || "no answer")], d = localYMD(new Date());
+  const d = localYMD(new Date()), L = ["\ud83e\ude7a Lineup check", plain(X.last || "no answer")];
   let diff = []; try { diff = _lineupDiffLines(prev, _lineupSnap(), false, true); } catch (e) {}
-  L.push("", diff.length ? "WHAT CHANGED" : "Nothing changed since the last check."); diff.slice(0, 12).forEach(x => L.push(plain(x)));
   let lc = null; try { lc = lineupConflicts(); } catch (e) {}
-  const teams = _rmTeamsTonight(), mine = t => !teams.length || teams.includes(normTeamAbbr(t) || t);
-  if (lc) { const cf = lc.list.filter(x => mine(x.team)), fl = lc.notes.filter(x => x.toss && mine(x.team));
-    if (cf.length) { L.push("", "\u274c CONFLICTS"); cf.slice(0, 12).forEach(x => L.push(`${x.team} \u00b7 ${plain(x.text)}`)); }
-    if (fl.length) { L.push("", "\u26a0\ufe0f TOSS-UPS"); fl.slice(0, 12).forEach(x => L.push(`${x.team} \u00b7 ${plain(x.text)}`)); }
-    if (!cf.length && !fl.length && lc.sources.length >= 2) L.push("", "\u2705 No conflicts or toss-ups."); }
-  const inj = []; teams.forEach(t => { try { const c = _wmTeamContext(t, ""), o = c.filter(x => /^(O|OUT)$/.test(x.label)).map(x => x.name), q = c.filter(x => /^(Q|QUESTIONABLE|D|DOUBTFUL|GTD|DTD)$/.test(x.label)).map(x => x.name); if (o.length || q.length) inj.push(`${t} \u00b7 ${o.length ? "out: " + o.join(", ") : ""}${o.length && q.length ? " \u00b7 " : ""}${q.length ? "Q: " + q.join(", ") : ""}`); } catch (e) {} });
-  if (inj.length) { L.push("", "OUT / QUESTIONABLE"); inj.slice(0, 14).forEach(x => L.push(x)); }
+  // GAME BY GAME in tip-time order (asked for): is it clear or not, with the questionable players first, then the outs
+  const only = _rmTeamsTonight(), sel = (() => { try { return morningGamesSel && morningGamesSel.size > 0; } catch (e) { return false; } })(), T = t => normTeamAbbr(t) || String(t || "").toUpperCase();
+  let games = []; try { games = _lineupGameGroups(_lineupViews()).map(g => ({ time: g.time || "", away: T(g.away), home: T(g.home) })); } catch (e) {}
+  if (!games.length) for (let i = 0; i < only.length; i += 2) games.push({ time: "", away: only[i], home: only[i + 1] || "" });
+  if (sel) games = games.filter(g => only.includes(g.away) || only.includes(g.home));
+  const blocks = [], tally = { ok: 0, wait: 0, bad: 0 };
+  games.forEach(g => { const tm = [g.away, g.home].filter(Boolean), lines = [], key = []; let bad = 0, wait = 0, unposted = 0;   // a questionable player holds a game up only when he matters: a flagged starter (toss-up) or an RG impact rating of 4+
+    tm.forEach(t => { if (lc) { lc.list.filter(x => T(x.team) === t).forEach(x => { bad++; lines.push(`\u274c ${t} \u00b7 ${plain(x.text)}`); }); lc.notes.filter(x => x.toss && T(x.team) === t).forEach(x => { wait++; lines.push(`\u26a0\ufe0f ${t} \u00b7 ${plain(x.text)}`); }); if (lc.noOpinion.map(T).includes(t) || !lc.compared.map(T).includes(t)) unposted++; } });
+    tm.forEach(t => { try { const c = _wmTeamContext(t, ""), q = c.filter(x => /^(Q|QUESTIONABLE|D|DOUBTFUL|GTD|DTD)$/.test(x.label)).map(x => { const m = _boxMatters(resolveNorm(x.name), 0); if (m.ok) { wait++; key.push(x.name); } return x.name + (m.ok ? ` (impact ${m.imp})` : ""); }); if (q.length) lines.push(`${t} Q: ${q.join(", ")}`); } catch (e) {} });
+    tm.forEach(t => { try { const o = _wmTeamContext(t, "").filter(x => /^(O|OUT)$/.test(x.label)).map(x => x.name); if (o.length) lines.push(`${t} out: ${o.join(", ")}`); } catch (e) {} });
+    const st = bad ? "\u274c NOT CLEAR \u00b7 lineup conflict" : unposted ? "\u23f3 NOT CLEAR \u00b7 lineups not posted in 2 sources yet" : wait ? "\u26a0\ufe0f NOT CLEAR \u00b7 waiting on " + (key.length ? key.join(", ") : "a toss-up starter") : "\u2705 CLEAR"; tally[bad ? "bad" : unposted || wait ? "wait" : "ok"]++;
+    blocks.push([`${g.time ? g.time + " \u00b7 " : ""}${g.away}${g.home ? " @ " + g.home : ""}`, st].concat(lines)); });
+  if (games.length) L.push(`${tally.ok} clear \u00b7 ${tally.wait} waiting \u00b7 ${tally.bad} conflict`);
+  if (diff.length) { L.push("", "WHAT CHANGED"); diff.slice(0, 10).forEach(x => L.push(plain(x))); }
+  blocks.forEach(bl => { L.push(""); bl.forEach(x => L.push(x)); });
   const hit = []; morningBets.filter(b => b.gameDate === d && b.result === "pending").forEach(b => { let w = null; try { w = lineupConflictFor(b.player) || lineupTossupFor(b.player, b.ou); } catch (e) {} if (w) hit.push(`${displayPlayerName(b.player)} ${b.ou === "over" ? "o" : "u"}${b.line} ${b.stat} \u00b7 ${plain(w)}`); });
   L.push("", hit.length ? "YOUR BETS TOUCHED" : "None of today's open bets are touched."); hit.forEach(x => L.push(x));
   return _remoteReply(L.join("\n")); }
