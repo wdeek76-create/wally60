@@ -107,3 +107,4 @@ STORAGE BUTTON
 * ✈️ Telegram: leave the channel box empty and the tracker finds the channel itself (bot must be admin + one message posted in the channel).
 * Dashboard → Odds Buckets: record/P&L/ROI by logged price (-200 or shorter … +200 or longer), all + Over/Under, with break-even win % per bucket. Ensemble dashboard = the main model's picks (same filters as the rest of the dashboard).
 * Weekly tab (graded picks only — pending ones are on the Pending tab): each week grouped by day, then by game (kickoff order), each with its record. Week 📋 = whole week as before; a day's or game's 📋 = recap of just that day/game (TNF/MNF/SNF tagged), copied and posted the same way.
+* Pending → Needs Manual Grade: the player's name links to his ESPN game log (ESPN search if his ESPN id isn't known).
