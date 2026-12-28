@@ -109,3 +109,4 @@ STORAGE BUTTON
 * Weekly tab (graded picks only — pending ones are on the Pending tab): each week grouped by day, then by game (kickoff order), each with its record. Week 📋 = whole week as before; a day's or game's 📋 = recap of just that day/game (TNF/MNF/SNF tagged), copied and posted the same way.
 * Pending → Needs Manual Grade: the player's name links to his ESPN game log (ESPN search if his ESPN id isn't known).
 * Send to Partners: re-checks live prices each time and leaves out any pick no book has at/better than its play-to (or no book offers at all). The play-to partners see is 10 cents worse, rounded to the next worse 5 (-143 → -155, +125 → +115); the tracker's own play-to is unchanged.
+* Nick card: each pick on it is tracked at the card's live best price + book (not PropShop's odds, kept as psOdds). First card wins; re-pastes don't move it; graded picks untouched.
