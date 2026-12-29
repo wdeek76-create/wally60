@@ -2,7 +2,7 @@
 // for you -- the same button you'd tap. It never sets a stake or picks a bet; it only presses the button
 // that's already there. Alt+E turns it on / off (shown bottom-left). One press per 2 seconds max.
 // Novig too: when the price moved and the slip asks you to accept it, Enter presses Accept (then Enter
-// again places it).
+// again places it). FanDuel is exactly as before (Place bet only).
 (() => {
   const store = { get:k=>{ try{ return localStorage.getItem(k); }catch(e){ return null; } }, set:(k,v)=>{ try{ localStorage.setItem(k,v); }catch(e){} } };
   let on = store.get('fdEnterOn') !== '0';
@@ -39,7 +39,8 @@
     if (!on || e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.repeat) return;
     const now = Date.now();
     // a price change waiting to be accepted comes first (its own short cooldown, so the next Enter can place)
-    const acc = findAccept();
+    // Novig only: on FanDuel the slip has an "Accept odds movements" switch Enter must never flip
+    const acc = /novig\./i.test(location.hostname) ? findAccept() : null;
     if (acc && now - lastAccept > 400) { lastAccept = now; e.preventDefault(); e.stopPropagation(); acc.click();
       badge.textContent = '⏎ Accepted: ' + label(acc).slice(0, 40); setTimeout(paint, 2500); return; }
     if (now - last < 2000) return;
