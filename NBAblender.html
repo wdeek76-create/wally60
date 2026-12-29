@@ -30702,27 +30702,34 @@ async function _remoteHandle(text) {
   const out = await _remoteRun(runs[cmd]);
   return _remoteReply(`${m} \u00b7 ${cmd.slice(1)}:\n` + (out.length ? out.join("\n") : "done"));
 }
-async function _remotePoll() {
-  const rm = getRemote(); if (!rm || !rm.on || !rm.chat || _remoteBusy || !_remoteTok()) return;
-  if (!_remoteLeader()) return;
-  _remoteBusy = true;
+// `wait` seconds: Telegram holds the request open and answers the moment something is posted or tapped, so a tap is picked up at once.
+// (The old way asked every few seconds on a timer, and Chrome slows a background tab's timers to as little as once a minute.)
+let _remotePolling = false;
+async function _remotePoll(wait) {
+  const rm = getRemote(); if (!rm || !rm.on || !rm.chat || _remoteBusy || _remotePolling || !_remoteTok()) return false;
+  if (!_remoteLeader()) return false;
+  _remotePolling = true; let ok = false;
   try {
-    const ups = await _tgR("getUpdates", { offset: rm.offset || 0, limit: 20, timeout: 0, allowed_updates: ["message", "channel_post", "callback_query"] });
+    const ups = await _tgR("getUpdates", { offset: rm.offset || 0, limit: 20, timeout: wait || 0, allowed_updates: ["message", "channel_post", "callback_query"] });
+    if (_remoteBusy) return false;   // a setup box opened meanwhile: it reads these itself, nothing is marked as handled
+    _remoteBusy = true; ok = true;
     let offset = rm.offset || 0;
     for (const u of ups || []) {
       offset = u.update_id + 1;
       if (u.callback_query) { const cq = u.callback_query; if (String(cq.message && cq.message.chat && cq.message.chat.id) !== String(rm.chat)) continue; _remoteSave({ ...getRemote(), offset }); try { await _remoteButton(cq); } catch (e) { await _remoteReply("error: " + (e && e.message || e)); } continue; }
       const msg = u.message || u.channel_post; if (!msg || !msg.text || String(msg.chat && msg.chat.id) !== String(rm.chat)) continue;   // a DM, or a post in the channel the remote was set up on
-      if (!msg.text.startsWith("/")) continue;
+      const txt = /^menu$/i.test(msg.text.trim()) ? "/menu" : msg.text;   // plain "menu" works too (asked for)
+      if (!txt.startsWith("/")) continue;
       if (Date.now() / 1000 - (msg.date || 0) > 15 * 60) continue;   // a command older than 15 minutes (page was closed) is not run late
-      _remoteSave({ ...getRemote(), offset }); try { await _remoteHandle(msg.text); } catch (e) { await _remoteReply("error: " + (e && e.message || e)); }
+      _remoteSave({ ...getRemote(), offset }); try { await _remoteHandle(txt); } catch (e) { await _remoteReply("error: " + (e && e.message || e)); }
     }
     if (offset !== (rm.offset || 0)) _remoteSave({ ...getRemote(), offset });
   } catch (e) { console.warn("[remote] poll", e && e.message || e); }
-  finally { _remoteBusy = false; }
+  finally { if (ok) _remoteBusy = false; _remotePolling = false; }
+  return ok;
 }
-setInterval(() => { try { _remotePoll(); } catch (e) {} }, 5000);
-setTimeout(() => { try { _remotePoll(); } catch (e) {} }, 8000);
+// One loop, one open request at a time. A pause only when there was nothing to do or the answer came back at once (remote off, another tab leads, an error).
+(async function _remoteLoop() { await new Promise(r => setTimeout(r, 6000)); for (;;) { if (window._remoteNoLoop) { await new Promise(r => setTimeout(r, 4000)); continue; } const t0 = Date.now(); let ok = false; try { ok = await _remotePoll(25); } catch (e) {} if (!ok) await new Promise(r => setTimeout(r, 4000)); else if (Date.now() - t0 < 800) await new Promise(r => setTimeout(r, 800)); } })();
 // ── TELEGRAM BACKUP ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 // The same file the Tracker's EXPORT makes (Tracker bets, both models' logs, today's boards; never a webhook or a bot token) is posted to
 // YOUR Telegram channel by YOUR bot and pinned there. It goes out when a slate is done: a couple of minutes after a Nick / Salt send and after
