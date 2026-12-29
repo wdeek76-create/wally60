@@ -1407,15 +1407,29 @@ async function _nhltIdbPut(key, val) {
   return new Promise(res => { try { const tx = d.transaction("kv", "readwrite"); tx.objectStore("kv").put(val, key); tx.oncomplete = () => res(true); tx.onerror = () => res(false); } catch (e) { res(false); } });
 }
 // Model log / solo-source log: same deal — IndexedDB keeps the whole list, localStorage is a backup that may not fit.
+// A log's full copy lives in IndexedDB (browser storage is often full); until that copy has loaded, a save would
+// overwrite it with the short copy from browser storage — so saves wait for the load, then write the merged list.
+const _nhlLogLoads = {};
+function _nhlLogReady(key) { return (_nhlLogLoads[key] && _nhlLogLoads[key].p) || Promise.resolve(); }
 function _nhlLogSave(key, list) {
+  const ld = _nhlLogLoads[key];
+  if (ld && !ld.done) { ld.p.then(() => _nhlLogSave(key, ld.current())); return; }
   _nhltIdbPut(key, { at: Date.now(), list }).catch(() => {});
   try { localStorage.setItem(key, JSON.stringify(list)); } catch (e) { console.warn("[NHL] " + key + ": browser storage full — kept in IndexedDB"); }
 }
 function _nhlLogLoad(key, current, apply) {
-  _nhltIdbGet(key).then(st => {
-    if (st && Array.isArray(st.list) && st.list.length >= current().length) { if (JSON.stringify(st.list) !== JSON.stringify(current())) apply(_nhlPbRename(st.list)); }
+  const ld = _nhlLogLoads[key] = { done: false, current };
+  ld.p = _nhltIdbGet(key).then(st => {
+    if (st && Array.isArray(st.list) && st.list.length >= current().length) {
+      if (JSON.stringify(st.list) !== JSON.stringify(current())) {
+        // keep anything added in this session before the load finished (by key), on top of the full copy
+        const full = _nhlPbRename(st.list), keyOf = x => x && (x.key || JSON.stringify([x.src, x.player, x.gameDateIso, x.ou, x.line]));
+        const seen = new Set(full.map(keyOf)); current().forEach(x => { if (!seen.has(keyOf(x))) full.push(x); });
+        apply(full);
+      }
+    }
     else _nhltIdbPut(key, { at: Date.now(), list: current() }).catch(() => {});   // first run / IndexedDB behind: copy it in
-  }).catch(() => {});
+  }).catch(() => {}).then(() => { ld.done = true; });
 }
 let db = null;
 
@@ -2987,20 +3001,20 @@ const NHL_RG_SOLO_EV = 5;
 let nhlRgSoloLog = [];
 try { nhlRgSoloLog = JSON.parse(localStorage.getItem("nhl_rg_solo_log") || "[]") || []; } catch (e) { nhlRgSoloLog = []; }
 function _nhlRgSoloSave() { _nhlLogSave("nhl_rg_solo_log", nhlRgSoloLog); }
-_nhlLogLoad("nhl_rg_solo_log", () => nhlRgSoloLog, v => { nhlRgSoloLog = v; _nhlRgPurgeNonTake(); if (currentTab === "rgsolo") renderNhlRgSolo(); });
-// RG Solo only tracks lines taken at FanDuel / Bet105: drop anything logged at another book (kept aside in "nhl_rg_solo_removed").
-function _nhlRgPurgeNonTake() {
-  const bad = nhlRgSoloLog.filter(x => !["FanDuel", "Bet105"].includes(x.book));
-  if (!bad.length) return 0;
-  _nhltIdbGet("nhl_rg_solo_removed").then(st => _nhltIdbPut("nhl_rg_solo_removed", { at: Date.now(), list: ((st && st.list) || []).concat(bad) })).catch(() => {});
-  nhlRgSoloLog = nhlRgSoloLog.filter(x => !bad.includes(x));
-  _nhlRgSoloSave();
-  console.log("[NHL RG solo] removed " + bad.length + " line(s) not taken at FanDuel / Bet105");
-  return bad.length;
-}
-setTimeout(() => { try { if (_nhlRgPurgeNonTake() && currentTab === "rgsolo") renderNhlRgSolo(); } catch (e) {} }, 0);
+_nhlLogLoad("nhl_rg_solo_log", () => nhlRgSoloLog, v => { nhlRgSoloLog = v; if (currentTab === "rgsolo") renderNhlRgSolo(); });
+// Undo of the one-time cleanup that removed lines logged before the FanDuel / Bet105 rule: put them back (once).
+// The FanDuel / Bet105 rule only applies to lines logged from now on.
+_nhlLogReady("nhl_rg_solo_log").then(() => _nhltIdbGet("nhl_rg_solo_removed")).then(st => {
+  if (!st || !Array.isArray(st.list) || !st.list.length || st.restored) return;
+  const have = new Set(nhlRgSoloLog.map(x => x.key));
+  const back = st.list.filter(x => x && x.key && !have.has(x.key) && (have.add(x.key), true));
+  if (back.length) { nhlRgSoloLog = nhlRgSoloLog.concat(back); _nhlRgSoloSave(); if (currentTab === "rgsolo") renderNhlRgSolo(); console.log("[NHL RG solo] restored " + back.length + " line(s)"); }
+  _nhltIdbPut("nhl_rg_solo_removed", { at: Date.now(), list: st.list, restored: true }).catch(() => {});
+}).catch(() => {});
 // RG Solo is only for lines we'd actually take: the best FanDuel / Bet105 price (main line, not alt).
 const NHL_RG_TAKE_BOOKS = ["FanDuel", "Bet105"];
+const NHL_RG_TAKE_FROM = "2026-12-30";   // games before this date keep the old rule (best of Pinnacle / Props Builder / FanDuel / Bet105)
+const _nhlRgOldRule = iso => String(iso || "") < NHL_RG_TAKE_FROM;
 function _nhlRgTakeBook(live) {
   const c = (live && live.allBooks || []).filter(e => !e.alt && e.price != null && NHL_RG_TAKE_BOOKS.includes(e.book)).sort((a, b) => b.price - a.price)[0];
   return c ? { price: Number(c.price), book: c.book } : (live && NHL_RG_TAKE_BOOKS.includes(live.book) ? { price: Number(live.price), book: live.book } : null);
@@ -3013,11 +3027,14 @@ function _nhlRgPlayTo(ou, line, proj) {
 function _nhlRgEv(ou, line, proj, price) { const d = oddsToDecimal(price), p = _nhlPoissonHit(ou, line, Number(proj)); return d == null || !(p > 0) ? null : Math.round((p * d - 1) * 1000) / 10; }
 function _nhlRgSoloFromModel(hits) {
   let added = 0; const keys = [];
-  (hits || []).filter(h => h.src === "rg" && h.take && !_nhlPsRejected(h.player)).forEach(h => {
+  (hits || []).filter(h => h.src === "rg" && (h.take || _nhlRgOldRule(h.gameDateIso)) && !_nhlPsRejected(h.player)).forEach(h => {
+    if (_nhlRgOldRule(h.gameDateIso) && !(h.ev >= NHL_RG_SOLO_EV)) return;
     // FanDuel / Bet105 has to be at or better than play-to (the worst price that still keeps RG at 5%) — same check as Rescan / send.
-    const pt = _nhlRgPlayTo(h.ou, h.line, h.proj), ev = _nhlRgEv(h.ou, h.line, h.proj, h.take.price);
-    if (pt == null || ev == null || h.take.price < pt) return;
-    h = Object.assign({}, h, { odds: h.take.price, book: h.take.book, ev });
+    if (!_nhlRgOldRule(h.gameDateIso)) {
+      const pt = _nhlRgPlayTo(h.ou, h.line, h.proj), ev = _nhlRgEv(h.ou, h.line, h.proj, h.take.price);
+      if (pt == null || ev == null || h.take.price < pt) return;
+      h = Object.assign({}, h, { odds: h.take.price, book: h.take.book, ev });
+    }
     const key = nn(h.player) + "|" + h.gameDateIso + "|" + h.ou + "|" + Number(h.line);
     if (nhlRgSoloLog.some(x => x.key === key)) return;   // first price sticks
     nhlRgSoloLog.push({ key, player: h.player, game: h.game, home: h.home, away: h.away, team: "", gameDateIso: h.gameDateIso, ou: h.ou, line: Number(h.line), stat: "SOG",
@@ -3045,7 +3062,7 @@ async function _nhlRgReprice(x) {
   const live = await _nhlLiveBookFor(x.player, x.line, x.ou, x.gameDateIso, hints);
   const good = (live && live.allBooks || []).filter(b => !b.alt && b.price != null && pt != null && Number(b.price) >= pt && (!b.isExch || _nhlExchDeepEnough(b, pt)))
     .sort((a, b) => b.price - a.price).filter((b, i, arr) => arr.findIndex(z => z.book === b.book) === i).map(b => ({ book: b.book, price: Number(b.price), ev: _nhlRgEv(x.ou, x.line, proj, b.price) }));
-  const tk = _nhlRgTakeBook(live);
+  const tk = _nhlRgOldRule(x.gameDateIso) ? (live ? { price: Number(live.price), book: live.book } : null) : _nhlRgTakeBook(live);
   x.now = { at: Date.now(), proj, playTo: pt, price: tk ? tk.price : null, book: tk ? tk.book : null, ev: tk ? _nhlRgEv(x.ou, x.line, proj, tk.price) : null,
     inPlay: !!(tk && pt != null && tk.price >= pt), good };
   return live;
@@ -3138,7 +3155,8 @@ function buildNhlRgRecapText(dayIso) {
   const text = ["NHL RG Solo Recap", `${md(day)}: ${fmt(dr)}`, `All-time: ${fmt(all)}${roi} · since ${md(start)}`].concat(hLine ? [hLine] : [], [""]).concat(ord.map(line)).join("\n");
   return { text, day, label: md(day), count: list.length };
 }
-function copyNhlRgRecap() {
+async function copyNhlRgRecap() {
+  try { await Promise.all([_nhlLogReady("nhl_solo_src_log"), _nhlLogReady("nhl_rg_solo_log")]); } catch (e) {}
   const r = buildNhlRgRecapText(); if (!r) { showNhlToast("No graded RG Solo lines yet"); return; }
   const done = () => showNhlToast(`Copied RG Solo recap for ${r.label}`);
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(r.text).then(done).catch(() => { console.log(r.text); showNhlToast("Copy blocked — recap is in the console"); });
@@ -3149,6 +3167,7 @@ function copyNhlRgRecap() {
 const _nhlRgRecapTried = new Set();
 async function _nhlRgMaybePostRecap() {
   const url = _nhlNickHook(); if (!url) return;
+  try { await Promise.all([_nhlLogReady("nhl_solo_src_log"), _nhlLogReady("nhl_rg_solo_log")]); } catch (e) {}
   const today = _ymdLocal(new Date()), y = new Date(); y.setDate(y.getDate() - 1); const yest = _ymdLocal(y);
   for (const day of [yest, today]) {
     const list = nhlRgSoloLog.filter(x => x.gameDateIso === day);
