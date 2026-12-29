@@ -2981,13 +2981,19 @@ function _nhlSoloFromModel(hits) {
   if (currentTab === "solo") renderNhlSoloTab();
   return added;
 }
-// ── RG SOLO: every line where RotoGrinders alone is 5%+ at the best Pinnacle / Props Builder / FanDuel / Bet105 price on a
+// ── RG SOLO: every line where RotoGrinders alone is 5%+ at the best FanDuel / Bet105 price on a
 // model run. First price sticks (dogs risk 1u, favs to win 1u). Rescan re-prices today's open ones: still in play = best price ≥ the price where RG is 5%.
 const NHL_RG_SOLO_EV = 5;
 let nhlRgSoloLog = [];
 try { nhlRgSoloLog = JSON.parse(localStorage.getItem("nhl_rg_solo_log") || "[]") || []; } catch (e) { nhlRgSoloLog = []; }
 function _nhlRgSoloSave() { _nhlLogSave("nhl_rg_solo_log", nhlRgSoloLog); }
 _nhlLogLoad("nhl_rg_solo_log", () => nhlRgSoloLog, v => { nhlRgSoloLog = v; if (currentTab === "rgsolo") renderNhlRgSolo(); });
+// RG Solo is only for lines we'd actually take: the best FanDuel / Bet105 price (main line, not alt).
+const NHL_RG_TAKE_BOOKS = ["FanDuel", "Bet105"];
+function _nhlRgTakeBook(live) {
+  const c = (live && live.allBooks || []).filter(e => !e.alt && e.price != null && NHL_RG_TAKE_BOOKS.includes(e.book)).sort((a, b) => b.price - a.price)[0];
+  return c ? { price: Number(c.price), book: c.book } : (live && NHL_RG_TAKE_BOOKS.includes(live.book) ? { price: Number(live.price), book: live.book } : null);
+}
 function _nhlRgPlayTo(ou, line, proj) {
   const p = _nhlPoissonHit(ou, line, Number(proj)); if (!(p > 0)) return null;
   const d = (1 + NHL_RG_SOLO_EV / 100) / p; if (!isFinite(d) || d <= 1) return null;
@@ -2996,7 +3002,11 @@ function _nhlRgPlayTo(ou, line, proj) {
 function _nhlRgEv(ou, line, proj, price) { const d = oddsToDecimal(price), p = _nhlPoissonHit(ou, line, Number(proj)); return d == null || !(p > 0) ? null : Math.round((p * d - 1) * 1000) / 10; }
 function _nhlRgSoloFromModel(hits) {
   let added = 0; const keys = [];
-  (hits || []).filter(h => h.src === "rg" && h.ev >= NHL_RG_SOLO_EV && !_nhlPsRejected(h.player)).forEach(h => {
+  (hits || []).filter(h => h.src === "rg" && h.take && !_nhlPsRejected(h.player)).forEach(h => {
+    // FanDuel / Bet105 has to be at or better than play-to (the worst price that still keeps RG at 5%) — same check as Rescan / send.
+    const pt = _nhlRgPlayTo(h.ou, h.line, h.proj), ev = _nhlRgEv(h.ou, h.line, h.proj, h.take.price);
+    if (pt == null || ev == null || h.take.price < pt) return;
+    h = Object.assign({}, h, { odds: h.take.price, book: h.take.book, ev });
     const key = nn(h.player) + "|" + h.gameDateIso + "|" + h.ou + "|" + Number(h.line);
     if (nhlRgSoloLog.some(x => x.key === key)) return;   // first price sticks
     nhlRgSoloLog.push({ key, player: h.player, game: h.game, home: h.home, away: h.away, team: "", gameDateIso: h.gameDateIso, ou: h.ou, line: Number(h.line), stat: "SOG",
@@ -3024,8 +3034,9 @@ async function _nhlRgReprice(x) {
   const live = await _nhlLiveBookFor(x.player, x.line, x.ou, x.gameDateIso, hints);
   const good = (live && live.allBooks || []).filter(b => !b.alt && b.price != null && pt != null && Number(b.price) >= pt && (!b.isExch || _nhlExchDeepEnough(b, pt)))
     .sort((a, b) => b.price - a.price).filter((b, i, arr) => arr.findIndex(z => z.book === b.book) === i).map(b => ({ book: b.book, price: Number(b.price), ev: _nhlRgEv(x.ou, x.line, proj, b.price) }));
-  x.now = { at: Date.now(), proj, playTo: pt, price: live ? live.price : null, book: live ? live.book : null, ev: live ? _nhlRgEv(x.ou, x.line, proj, live.price) : null,
-    inPlay: !!(live && pt != null && live.price >= pt), good };
+  const tk = _nhlRgTakeBook(live);
+  x.now = { at: Date.now(), proj, playTo: pt, price: tk ? tk.price : null, book: tk ? tk.book : null, ev: tk ? _nhlRgEv(x.ou, x.line, proj, tk.price) : null,
+    inPlay: !!(tk && pt != null && tk.price >= pt), good };
   return live;
 }
 // RG Solo → Nick's channel: the Nick card with an "RG SOLO" banner, only lines still at 5%+ right now.
@@ -3051,7 +3062,7 @@ async function sendNhlRgSoloNick(opts) {
       const live = await _nhlRgReprice(x);
       if (!live || !x.now.inPlay) continue;
       picks.push({ id: x.key, _rgKey: x.key, rgSolo: true, player: x.player, game: x.game, team: "", date: x.gameDateIso + "T12:00:00", ou: x.ou, line: x.line, stat: "SOG",
-        odds: live.price, book: live.book, allBooks: live.allBooks || [], sourceProjs: { rg: x.now.proj }, sourceEvs: { rg: x.now.ev }, playTo: x.now.playTo, fair: null });
+        odds: x.now.price, book: x.now.book, allBooks: live.allBooks || [], sourceProjs: { rg: x.now.proj }, sourceEvs: { rg: x.now.ev }, playTo: x.now.playTo, fair: null });
     }
     _nhlRgSoloSave(); if (currentTab === "rgsolo") renderNhlRgSolo();
     if (!picks.length) { if (!auto) alert("None of today's RG Solo lines are still at 5%+ right now — nothing sent."); return; }
@@ -3194,10 +3205,10 @@ function renderNhlRgSolo() {
       <button onclick="copyNhlRgRecap()" style="background:#0a1628;border:1px solid #0d2035;color:#fff;${btn}">Copy recap</button>
       <button onclick="gradeNhlRgSolo(true)" style="background:#0a1628;border:1px solid #0d2035;color:#fff;${btn}">Grade now</button>
       <button onclick="_nhlRgSoloClearOpen()" style="background:transparent;border:1px solid #f8717155;color:#f87171;${btn}">Clear open</button></div>
-    <div style="font-size:12px;color:#9fb8d6;margin-bottom:12px;">Logged on every model run (Run SOG Blend): each main line where RG's projection is ${NHL_RG_SOLO_EV}%+ at the best Pinnacle / Props Builder / FanDuel / Bet105 price — first price sticks; dogs risk 1u, favs to win 1u. Play to = the worst price that still keeps RG at ${NHL_RG_SOLO_EV}%. Rescan re-prices today's open lines (and uses a newer RG file's projection if you've loaded one). New lines auto-post to Nick's channel right after the run (card says RG SOLO) — only the ones still at ${NHL_RG_SOLO_EV}%+ at that moment; Send to Nick posts any open ones not sent yet. Once a day's lines are all graded, the RG Solo recap (that day + all-time) posts to Nick's channel once.</div>
+    <div style="font-size:12px;color:#9fb8d6;margin-bottom:12px;">Logged on every model run (Run SOG Blend): each main line where RG's projection is ${NHL_RG_SOLO_EV}%+ at the best FanDuel or Bet105 price (the books we take these at — Solo Sources still logs every book) — first price sticks; dogs risk 1u, favs to win 1u. Play to = the worst price that still keeps RG at ${NHL_RG_SOLO_EV}%. Rescan re-prices today's open lines (and uses a newer RG file's projection if you've loaded one). New lines auto-post to Nick's channel right after the run (card says RG SOLO) — only the ones FanDuel or Bet105 still has at ${NHL_RG_SOLO_EV}%+ at that moment; Send to Nick posts any open ones not sent yet. Once a day's lines are all graded, the RG Solo recap (that day + all-time) posts to Nick's channel once.</div>
     <div class="ddash" style="margin-top:0;">${kpis}
     <div class="dpanel wide" style="margin-bottom:12px;padding:0;overflow:auto;"><div class="dhead" style="padding:10px 14px;"><span>Today's open · ${open.length}</span></div>
-      ${open.length ? `<table style="width:100%;border-collapse:collapse;font-size:13px;color:#fff;"><thead><tr>${["Player", "Bet", "Logged", "RG proj", "Play to", "Now (best)", "Status", "Good at"].map(th).join("")}</tr></thead><tbody>${openRows}</tbody></table>`
+      ${open.length ? `<table style="width:100%;border-collapse:collapse;font-size:13px;color:#fff;"><thead><tr>${["Player", "Bet", "Logged", "RG proj", "Play to", "Now (FD / B105)", "Status", "Good at"].map(th).join("")}</tr></thead><tbody>${openRows}</tbody></table>`
         : `<div style="padding:14px;color:#9fb8d6;font-size:13px;">No open RG ${NHL_RG_SOLO_EV}%+ lines today — they show up after a model run.</div>`}</div>
     <div class="dgrid two">${bk}
       <div class="dpanel" style="padding:0;overflow:auto;max-height:520px;"><div class="dhead" style="padding:10px 14px;"><span>Graded · last ${hist.length}</span></div>
@@ -3654,7 +3665,7 @@ async function runNhlModel(opts) {
         if (d4 == null) continue;
         have.forEach(src => {
           const ev = Math.round((_nhlPoissonHit(ou, line, projs[src]) * d4 - 1) * 1000) / 10;
-          if (ev >= NHL_SOLO_MIN_EV) soloHits.push({ src, player, game: away + " @ " + home, home, away, gameDateIso: iso, ou, line, odds: four.price, book: four.book, ev, proj: projs[src] });
+          if (ev >= NHL_SOLO_MIN_EV) soloHits.push({ src, player, game: away + " @ " + home, home, away, gameDateIso: iso, ou, line, odds: four.price, book: four.book, ev, proj: projs[src], take: src === "rg" ? _nhlRgTakeBook(four) : null });
         });
       }
       {
