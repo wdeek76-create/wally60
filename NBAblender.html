@@ -4727,14 +4727,15 @@ async function grabClosingLines(isoDate) {
       // silently attaches a totally different game's closing line.
       // graded bets, or any bet whose game day has passed (a morning pick can still be ungraded when you press this)
       const todayYmd = localYMD(new Date());
-      const needsClose = bets.filter(b => b && !b.closing && ((b.result && b.result !== "pending") || (betDayLocal(b) && betDayLocal(b) < todayYmd)) &&
+      const needsClose = bets.filter(b => b && b.source !== "tipoff" && !b.closing && ((b.result && b.result !== "pending") || (betDayLocal(b) && betDayLocal(b) < todayYmd)) &&
         !["GAME_TOTAL", "GAME_SPREAD"].includes((b.stat || "").toUpperCase()));
       const days = [...new Set(needsClose.map(betDayLocal).filter(Boolean))].sort();
       day = days.length ? days[days.length - 1] : localYMD(new Date(Date.now() - 86400000));
     }
-    const todays = bets.filter(b => b && betDayLocal(b) === day && (!b.closing || !b.closingBooks) &&
+    // Tip Off bets are skipped (asked for): they go out right before tip and move the line themselves, so a close says nothing. Closes already saved on them are left alone.
+    const todays = bets.filter(b => b && b.source !== "tipoff" && betDayLocal(b) === day && (!b.closing || !b.closingBooks) &&
       !["GAME_TOTAL", "GAME_SPREAD"].includes((b.stat || "").toUpperCase()));
-    if (!todays.length) { showToast(`No bets needing closing lines on ${day}`); return; }
+    if (!todays.length) { showToast(bets.some(b => b && b.source === "tipoff" && betDayLocal(b) === day) ? `No closing lines needed on ${day} (Tip Off bets are skipped)` : `No bets needing closing lines on ${day}`); return; }
     showToast(`Fetching closing odds for ${day}…`);
     let rows;
     try { rows = await fetchClosingFromOpticOdds(day, new Set(todays.map(b => PARLAY_MARKET_BY_STAT[(b.stat || "").toUpperCase()]).filter(Boolean))); }
@@ -11029,7 +11030,25 @@ async function gradeOneBet(id) {
 
 function copyDailyRecap() { _copyDailyRecapFiltered("all"); }
 function copyDailyRecapProps() { _copyDailyRecapFiltered("props"); }
-function _recapIsTipOff() { return (typeof currentTab !== "undefined" && currentTab === "tipoff") || ((typeof currentTab === "undefined" || currentTab !== "morning") && typeof modelFilter !== "undefined" && modelFilter === "tipoff"); }
+// ── TIP OFF RECAP, BY ITSELF (asked for) ────────────────────────────────────────────────────────────────────────────────────────────
+// Once a day's Tip Off bets are all graded AND every NBA game that day is final, the same Props Recap the button makes goes to Nick's channel and
+// Tip Off's Salt on its own. Once per day, ever: a day is marked the moment its recap is handed off, by this or by the button.
+const TIP_RECAP_KEY = "nba_tipoff_autorecap_v1";
+function _tipRecapDays() { try { return JSON.parse(localStorage.getItem(TIP_RECAP_KEY) || "null"); } catch (e) { return null; } }
+function _tipRecapMark(day) { if (!day) return; try { const m = _tipRecapDays() || {}; m[day] = 1; Object.keys(m).sort().slice(0, -40).forEach(k => delete m[k]); localStorage.setItem(TIP_RECAP_KEY, JSON.stringify(m)); } catch (e) {} }
+let _tipRecapBusy = false;
+async function tipoffAutoRecap() { if (_tipRecapBusy) return false; _tipRecapBusy = true;
+  try { const today = localYMD(new Date()), yest = localYMD(new Date(Date.now() - 86400000));
+    const tip = (bets || []).filter(b => b && b.source === "tipoff" && !["GAME_TOTAL", "GAME_SPREAD"].includes(String(b.stat || "").toUpperCase())), of = d => tip.filter(b => betDayLocal(b) === d);
+    if (!_tipRecapDays()) { _tipRecapMark(yest); if (of(today).some(b => b.result !== "pending")) _tipRecapMark(today); }   // first run after the update: slates already under way or done are left to you, nothing old is posted
+    for (const day of [today, yest]) { const mine = of(day); if (!mine.length || mine.some(b => b.result === "pending") || (_tipRecapDays() || {})[day]) continue;
+      let open = false; try { open = (_mLogOf("tipoff") || []).some(b => b && b.result === "pending" && b.gameDate === day); } catch (e) {} if (open) continue;
+      let done = false; try { const sb = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${day.replace(/-/g, "")}`)).json(); const ev = sb.events || []; done = ev.length > 0 && ev.every(e => e.status && e.status.type && e.status.type.state === "post"); } catch (e) { done = false; }
+      if (!done || (_tipRecapDays() || {})[day]) continue;   // a later game can still bring picks: wait for the whole slate
+      _tipRecapMark(day); window._recapForceTip = true; try { _copyDailyRecapFiltered("props", day, { noCopy: true }); } finally { window._recapForceTip = false; }
+      return true; }
+  } catch (e) { console.warn("[tip off auto recap]", e); } finally { _tipRecapBusy = false; } return false; }
+function _recapIsTipOff() { if (window._recapForceTip) return true; return (typeof currentTab !== "undefined" && currentTab === "tipoff") || ((typeof currentTab === "undefined" || currentTab !== "morning") && typeof modelFilter !== "undefined" && modelFilter === "tipoff"); }
 // Tracker day header COPY: that day's Props Recap for the model chip that is on (copy only, never posted)
 function copyModelDay(day) { _copyDailyRecapFiltered("props", day, { noPost: true }); }
 function copyDailyRecapTotals() { _copyDailyRecapFiltered("totals"); }
@@ -11243,6 +11262,11 @@ function _copyDailyRecapFiltered(kind, forDate, opts) {
     else if (b.result === "miss") resultStr = `LOSS${actualStr} = -${u(b.stake)}u`;
     else resultStr = `VOID`;
     const clvStr = _clvText(b);
+    if (kind === "props" && !isTotal(b) && String(b.stat || "").toUpperCase() !== "GAME_SPREAD") {   // props recap (asked for): mark, short name, play, odds. Nothing else on the line.
+      const nm = String(displayPlayerName(b.player) || b.player || "").trim().split(/\s+/), short = nm.length > 1 ? nm[0].charAt(0).toUpperCase() + " " + nm.slice(1).join(" ") : nm.join(" ");
+      const S = String(b.stat || "").toUpperCase(), word = ({ PTS: "Points", REB: "Rebounds", AST: "Assists", "3PM": "Threes", THREEPM: "Threes", STL: "Steals", BLK: "Blocks", TO: "Turnovers" })[S] || S;
+      return `${b.result === "hit" ? "\u2705" : b.result === "miss" ? "\u274c" : "\u2796"} ${short} ${dirChar}${b.line} ${word} ${oddsStr}`;
+    }
     return `${b.player}${teamStr}: ${lineStr} ${oddsStr} ${resultStr}${clvStr ? " · " + clvStr : ""}`;
   };
   // Render hits, then misses, then voids — all flow continuously with no
@@ -11273,7 +11297,9 @@ function _copyDailyRecapFiltered(kind, forDate, opts) {
   if (kind === "props" && !(opts && opts.noPost)) {   // the props recap also posts to the recap webhook; the first time there is none, ask for it
     if (getRecapWebhook()) _postRecapToWebhook(text, targetDate); else showToast("No Nick webhook set \u2014 recap copied only");
     _postRecapToTelegram(text, _recapIsTipOff() ? "tipoff" : "morning");   // and to that model's SALT channel
+    if (_recapIsTipOff()) _tipRecapMark(_dayIso(targetDate) || targetDate);   // this day's Tip Off recap has gone out: the automatic one never repeats it
   }
+  if (opts && opts.noCopy) return;
   if (tryExec(text)) {
     showToast(`Copied ${dayBets.length} ${label} recap for ${targetDate}`);
   } else if (navigator.clipboard?.writeText) {
@@ -16651,6 +16677,7 @@ function setModelFilter(val) { modelFilter = val; try { localStorage.setItem("nb
 const _MODEL_LABEL = { all: "ALL MODELS", morning: "MORNING", tipoff: "TIP OFF" };
 // Open-prop copies / pictures: on a model tab only that model's bets; on the Tracker whatever the ALL MODELS / MORNING / TIP OFF / MANUAL chip says.
 function _openModelOk(b) {
+  if (window._recapForceTip) return !!b && b.source === "tipoff";   // the automatic Tip Off recap: every Tip Off bet, whatever tab or GAMES pick is showing
   if (typeof currentTab !== "undefined" && (currentTab === "morning" || currentTab === "tipoff") && typeof MORNING_TAG !== "undefined") {
     if (!b) return false;
     if (MORNING_TAG === "tipoff") return b.source === "tipoff" && (typeof _mGameSelOk !== "function" || _mGameSelOk(b));   // TIP OFF: only the games picked in the GAMES row (SALT, copies, pictures)
@@ -24917,6 +24944,7 @@ async function nbaModelGradePending() {
   try { if (graded && !morningBets.some(b => b.result === "pending") && !morningSolo.some(x => x.result === "pending") && !_mOtherPagePending()) { morningClearLineupsAll(true); try { localStorage.removeItem(RG_IMPACT_KEY); } catch (e2) {} cleared = true; } } catch (e) {}
   if (btn) { btn.disabled = false; btn.textContent = "GRADE PENDING"; }
   try { if (graded) tgBackupSoon(); } catch (e) {}
+  try { tipoffAutoRecap(); } catch (e) {}
   showToast(`Graded ${graded}${errors ? ` · ${errors} not final yet` : ""}`);
 }
 
@@ -28875,6 +28903,7 @@ async function morningGradePending(auto) {
   try { await _mGradeParkedProfiles(auto); } catch (e) { console.warn("[grade parked]", e); }
   if (btn) { btn.disabled = false; btn.textContent = "GRADE PENDING"; }
   try { if (graded) tgBackupSoon(); } catch (e) {}
+  try { tipoffAutoRecap(); } catch (e) {}
   // everything graded (picks + solo lines): lineups and RG ratings are no longer needed today
   let cleared = false;
   try { if (graded && !morningBets.some(b => b.result === "pending") && !morningSolo.some(x => x.result === "pending") && !_mOtherPagePending()) { morningClearLineupsAll(true); try { localStorage.removeItem(RG_IMPACT_KEY); } catch (e2) {} cleared = true; } } catch (e) {}
