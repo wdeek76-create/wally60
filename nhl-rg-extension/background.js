@@ -67,7 +67,12 @@ async function waitLoaded(tabId, ms) {
 async function findToolTab(c) {
   const tabs = await chrome.tabs.query({});
   const cand = tabs.filter(t => /^https:/.test(t.url || "") && (c.toolUrl ? (t.url || "").startsWith(c.toolUrl.replace(/\/+$/, "")) : /\.vercel\.app\//.test(t.url || "")));
-  for (const t of cand) { try { if (await exec(t.id, () => typeof window.nhlRgBackgroundRun === "function")) return t; } catch (e) {} }
+  // Every tool tab that answers; prefer one that has today's run, then the one you used most recently.
+  const found = [];
+  for (const t of cand) { try { const st = await exec(t.id, () => typeof window.nhlRgBackgroundStatus === "function" ? window.nhlRgBackgroundStatus() : { old: true }); if (st) found.push({ t, st }); } catch (e) {} }
+  const good = found.filter(f => !f.st.old).sort((a, b) => (b.st.morningDone - a.st.morningDone) || ((b.t.lastAccessed || 0) - (a.t.lastAccessed || 0)));
+  if (good.length) return good[0].t;
+  if (found.length) return { old: true, tab: found[0].t };
   if (!c.toolUrl) return null;
   const t = await chrome.tabs.create({ url: c.toolUrl, active: false, pinned: true });   // none open: open a pinned one
   await waitLoaded(t.id, 30000); await sleep(4000);
@@ -133,10 +138,11 @@ async function run(manual) {
   running = true;
   try {
     const tool = await findToolTab(c);
+    if (tool && tool.old) return await setStatus({ ok: false, msg: `your SOG Blender tab (${tool.tab.url}) has an old version — deploy the latest zip and hard refresh that tab (Cmd+Shift+R)` });
     if (!tool) return await setStatus({ ok: false, msg: c.toolUrl ? "couldn't open your SOG Blender (check the URL in settings)" : "open your SOG Blender tab (or set its URL in the extension)" });
     const st = await exec(tool.id, () => window.nhlRgBackgroundStatus());
     if (!st || !st.ok) return await setStatus({ ok: false, msg: "SOG Blender didn't answer — refresh that tab" });
-    if (!st.morningDone) return await setStatus({ ok: true, msg: "waiting for today's morning model run" });
+    if (!st.morningDone) return await setStatus({ ok: true, msg: `waiting for today's morning model run — run the model, or hit "Start background checks" on the RG SOLO tab (tab: ${st.href || tool.url} · tool ${st.build || "old"} · today ${st.today || "?"} · logged today: ${st.todayLogged ? `${st.todayLogged.solo} solo / ${st.todayLogged.model} model / ${st.todayLogged.rg} RG` : "?"})` });
     if (st.games && !st.gamesLeft) return await setStatus({ ok: true, msg: "every game has started — done for today" });
     // Only right after RotoGrinders updates: "FPTS Updated" must be within the window, and each update is processed once.
     const win = Math.max(1, Number(c.window) || 10);
