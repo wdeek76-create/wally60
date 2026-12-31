@@ -17,6 +17,18 @@ function fptsUpdatedFromHtml(html) {
   const m = txt.match(/FPTS Updated\s*:?\s*([^:]{1,40}?ago|just now)/i) || txt.match(/(?:Projections?|Last)\s+Updated\s*:?\s*([^:]{1,40}?ago|just now)/i);
   return m ? m[1].trim() : null;
 }
+// The real page: <span class="bold muted">FPTS Updated</span>: <span data-role="localtime" data-value="2026-12-31T15:40:48Z">
+// and <a data-role="linkable" data-pointer="L2dyaWRzLzMzNTI4MTAuY3N2">Download as CSV</a>  (data-pointer = base64 of /grids/<id>.csv).
+function parseRgPage(html) {
+  const h = String(html || "");
+  const um = h.match(/FPTS Updated\s*<\/span>\s*:?\s*<span[^>]*data-value="([^"]+)"/i);
+  const pm = h.match(/data-pointer="([A-Za-z0-9+\/=]+)"[^>]*>\s*Download as CSV/i) || h.match(/data-pointer="([A-Za-z0-9+\/=]+)"[^>]*>[^<]*CSV/i);
+  let csvPath = null; try { csvPath = pm ? atob(pm[1]) : null; } catch (e) {}
+  const t = um ? Date.parse(um[1]) : NaN;
+  return { updatedAt: isNaN(t) ? null : t, csvPath: csvPath && /^\/[\w\/.-]+\.csv$/i.test(csvPath) ? csvPath : null, updatedText: isNaN(t) ? fptsUpdatedFromHtml(h) : null };
+}
+const fmtAgo = m => m < 1 ? "just now" : m < 60 ? `${Math.round(m)} min ago` : `${Math.floor(m / 60)}h ${Math.round(m % 60)}m ago`;
+const isRgCsv = t => /PLAYERID/i.test(t || "") && /\bSOG\b/i.test(t || "");
 async function sha(text) { const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)); return [...new Uint8Array(b)].slice(0, 12).map(x => x.toString(16).padStart(2, "0")).join(""); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -67,13 +79,17 @@ function captureRgCsv() {
   return (async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms));
     const label = e => [e.textContent, e.getAttribute("title"), e.getAttribute("aria-label"), e.getAttribute("href"), e.getAttribute("download"), e.className && String(e.className)].filter(Boolean).join(" ");
-    const find = () => [...document.querySelectorAll("a,button,[role=button]")].find(e => /\b(csv|export)\b/i.test(label(e))) ||
+    const find = () => document.querySelector("a[data-pointer]") || [...document.querySelectorAll("a,button,[role=button]")].find(e => /\b(csv|export)\b/i.test(label(e))) ||
       [...document.querySelectorAll("a,button,[role=button]")].find(e => /\bdownload\b/i.test(label(e)));
     let btn = null; for (let i = 0; i < 40 && !(btn = find()); i++) await wait(500);
+    const ue = [...document.querySelectorAll(".bold.muted, b, strong, span")].find(e => /^\s*FPTS Updated\s*$/i.test(e.textContent || ""));
+    const uv = ue && ue.parentElement && ue.parentElement.querySelector("[data-value]");
     const um = (document.body.innerText || "").replace(/\s+/g, " ").match(/FPTS Updated\s*:?\s*([^:]{1,40}?ago|just now)/i);
-    const updated = um ? um[1].trim() : null;
+    const updated = uv ? uv.getAttribute("data-value") : um ? um[1].trim() : null;
     if (/log ?in|sign ?in/i.test(document.title) || document.querySelector("form[action*='login']")) return { ok: false, error: "RotoGrinders wants you to log in — open rotogrinders.com and sign in" };
     if (!btn) return { ok: false, error: "couldn't find the CSV export button on " + location.pathname };
+    const ptr = btn.getAttribute("data-pointer");
+    if (ptr) { try { const r = await fetch(new URL(atob(ptr), location.href), { credentials: "include" }); return { ok: r.ok, csv: await r.text(), via: "pointer", updated, error: r.ok ? null : "CSV link said " + r.status }; } catch (e) { return { ok: false, error: "CSV link failed: " + e.message }; } }
     const href = btn.getAttribute("href") || "";
     if (href && !/^(#|javascript:|blob:|data:)/i.test(href)) {
       const r = await fetch(new URL(href, location.href), { credentials: "include" });
@@ -104,7 +120,7 @@ async function getRgCsv() {
     await waitLoaded(tab.id, 45000); await sleep(2500);
     const r = await exec(tab.id, captureRgCsv);
     if (!r || !r.ok) throw new Error((r && r.error) || "no CSV");
-    if (!/PLAYERID/i.test(r.csv) || !/\bSOG\b/i.test(r.csv)) throw new Error("got a file, but it isn't the RG NHL CSV");
+    if (!isRgCsv(r.csv)) throw new Error(r.csv && r.csv.trim() ? "got a file, but it isn't the RG NHL CSV" : "RotoGrinders gave an empty CSV — log in to rotogrinders.com (Premium) in this Chrome");
     return { csv: r.csv, updated: r.updated };
   } finally { capturing = false; chrome.tabs.remove(tab.id).catch(() => {}); }
 }
@@ -124,13 +140,21 @@ async function run(manual) {
     if (st.games && !st.gamesLeft) return await setStatus({ ok: true, msg: "every game has started — done for today" });
     // Only right after RotoGrinders updates: "FPTS Updated" must be within the window, and each update is processed once.
     const win = Math.max(1, Number(c.window) || 10);
-    let updated = null;
-    try { const h = await fetch(RG_URL, { credentials: "include", cache: "no-store" }); if (h.ok) updated = fptsUpdatedFromHtml(await h.text()); } catch (e) {}
-    let mins = agoMinutes(updated);
-    if (mins != null && mins > win) return await setStatus({ ok: true, msg: `RG last updated ${updated} — waiting for a fresh update (window ${win} min)`, rgUpdated: updated });
-    const got = await getRgCsv();
-    if (got.updated) { updated = got.updated; mins = agoMinutes(updated); }
-    if (mins != null && mins > win) return await setStatus({ ok: true, msg: `RG last updated ${updated} — waiting for a fresh update (window ${win} min)`, rgUpdated: updated });
+    let page = { updatedAt: null, csvPath: null, updatedText: null };
+    try { const h = await fetch(RG_URL, { credentials: "include", cache: "no-store" }); if (h.ok) page = parseRgPage(await h.text()); } catch (e) {}
+    const minsOf = p => p.updatedAt != null ? (Date.now() - p.updatedAt) / 60000 : agoMinutes(p.updatedText);
+    let mins = minsOf(page), updated = mins != null ? fmtAgo(mins) : null;
+    const stale = () => setStatus({ ok: true, msg: `RG last updated ${updated} — waiting for a fresh update (window ${win} min)`, rgUpdated: updated });
+    if (mins != null && mins > win) return await stale();
+    let got = null;
+    if (page.csvPath) {   // straight download with your RotoGrinders login — no tab
+      try { const r = await fetch(new URL(page.csvPath, RG_URL), { credentials: "include", cache: "no-store" }); const t = r.ok ? await r.text() : ""; if (isRgCsv(t)) got = { csv: t }; } catch (e) {}
+    }
+    if (!got) {           // fallback: open the page in a background tab and click Download as CSV there
+      got = await getRgCsv();
+      if (got.updated) { const t = Date.parse(got.updated); mins = !isNaN(t) ? (Date.now() - t) / 60000 : agoMinutes(got.updated); if (mins != null) updated = fmtAgo(mins); }
+      if (mins != null && mins > win) return await stale();
+    }
     const hash = await sha(got.csv), { lastHash, seenHash } = await chrome.storage.local.get(["lastHash", "seenHash"]);
     if (hash === lastHash) return await setStatus({ ok: true, msg: `RG updated ${updated || "?"} — this update was already checked`, rgUpdated: updated });
     // Couldn't read "FPTS Updated": only a file that changed since the last one we saw counts as fresh (the first one just sets the baseline).
