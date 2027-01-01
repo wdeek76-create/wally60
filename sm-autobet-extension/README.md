@@ -13,7 +13,7 @@ Bets Sharp Money's FanDuel alerts for you, using your exact SM settings: the sam
 - It stays on until **you** turn it off (Sharp Money's own time windows decide what gets sent / bet).
 - **FanDuel signed out?** It turns itself **off**, the icon shows a red **OUT**, you get a desktop notification and a toast in Sharp Money. Log back in and turn it on again.
 - Keep **one FanDuel tab open and logged in** (location on) and the **Sharp Money page open**.
-- Defaults: **$60 a bet**, **$600 a day max**, **5 s countdown** before Place, **alert price or better**. All changeable in the popup.
+- Defaults: **$60 a bet**, **$600 a day max**, **5 s countdown** before Place, **at least 2 min between bets** (alerts that come in meanwhile wait their turn, then bet only if the price is still good; anything that would be 5+ min old is skipped), **alert price or better**. All changeable in the popup.
 
 ## What it does on each alert
 1. Opens the bet's add-to-slip link in your FanDuel tab.
@@ -21,6 +21,6 @@ Bets Sharp Money's FanDuel alerts for you, using your exact SM settings: the sam
    the price is worse than the alert (plus the ¢ you allow), there's no Place button, or it's a parlay.
 3. Types the stake, shows a countdown with **Cancel** (price re-checked every second), presses **Place bet**.
 4. Never accepts a "price changed" prompt. Each alert is bet at most once, even after reloads.
-5. Stops for the day at the daily max. Alerts older than 90 s are skipped.
+5. Stops for the day at the daily max. Alerts older than 5 min are skipped.
 
 Every bet / skip shows as a toast in Sharp Money and in the popup log (it does not post to your Telegram channel).
