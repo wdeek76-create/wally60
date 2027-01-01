@@ -1,0 +1,24 @@
+# SM Auto-Bet (FanDuel) — Brave / Chrome, desktop
+
+Bets Sharp Money's FanDuel alerts for you, using your exact SM settings: the same plays SM sends
+(same minimums, markets, muted windows), first alert on each play only.
+
+## Install
+1. Unzip, then `brave://extensions` → **Developer mode** → **Load unpacked** → pick `sm-autobet-extension`.
+2. If you open Sharp Money as a file on your PC: on the extension's **Details** page turn on **Allow access to file URLs**.
+3. Reload the Sharp Money page.
+
+## Use
+- Click the 🤖 extension icon → tap **OFF — tap to start** (it starts OFF).
+- Keep **one FanDuel tab open and logged in** (location on) and the **Sharp Money page open**.
+- Defaults: **$60 a bet**, **$600 a day max**, **5 s countdown** before Place, **alert price or better**. All changeable in the popup.
+
+## What it does on each alert
+1. Opens the bet's add-to-slip link in your FanDuel tab.
+2. Skips (and leaves the slip alone) if: the slip has any other bet in it, the player isn't in the slip,
+   the price is worse than the alert (plus the ¢ you allow), there's no Place button, or it's a parlay.
+3. Types the stake, shows a countdown with **Cancel** (price re-checked every second), presses **Place bet**.
+4. Never accepts a "price changed" prompt. Each alert is bet at most once, even after reloads.
+5. Stops for the day at the daily max. Alerts older than 90 s are skipped.
+
+Every bet / skip shows as a toast in Sharp Money and in the popup log (it does not post to your Telegram channel).

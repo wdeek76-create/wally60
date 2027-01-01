@@ -1,0 +1,87 @@
+// On FanDuel: when the extension sends a Sharp Money bet (after opening its add-to-slip link), this
+// checks the slip holds ONLY that bet at the alert price or better, types the stake, counts down
+// (Cancel stops it), then presses Place bet. Any doubt -> it skips and leaves the slip alone.
+(() => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const visible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+  const enabled = el => !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+  const label = el => (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+  const PLACE = /^(place\b|bet \$|place bet)/i, SKIP = /(remove|clear|cancel|share|login|log in|deposit)/i;
+  const MULTI = /(\b[2-9]\d*\s*bets?\b|parlay|same game|sgp)/i;
+  const centsOf = a => a < 0 ? -a - 100 : 100 - a;
+  const am = p => (p > 0 ? '+' : '') + p;
+
+  let bar = null;
+  function show(html, color) {
+    if (!bar) { bar = document.createElement('div'); bar.style.cssText = 'position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;padding:10px 16px;border-radius:12px;font:700 14px system-ui,sans-serif;color:#fff;box-shadow:0 6px 24px rgba(0,0,0,.4);display:flex;gap:12px;align-items:center'; }
+    if (!bar.isConnected) document.body.appendChild(bar);
+    bar.style.display = 'flex'; bar.style.background = color || '#1e293b'; bar.innerHTML = html;
+  }
+  const hideLater = ms => setTimeout(() => { if (bar) bar.style.display = 'none'; }, ms);
+
+  const placeBtn = () => [...document.querySelectorAll('button, [role="button"]')].filter(el => visible(el) && enabled(el)).find(el => PLACE.test(label(el)) && !SKIP.test(label(el))) || null;
+  const stakeInputs = () => [...document.querySelectorAll('input')].filter(i => visible(i) && !i.disabled && /^(text|number|tel|)$/i.test(i.type) &&
+    (/wager|stake|amount|bet|\$/i.test([i.placeholder, i.getAttribute('aria-label'), i.name, i.id].join(' ')) || /decimal|numeric/i.test(i.inputMode || '')));
+  function slipOf(inp, last) {   // nearest box around the stake input that names the player (never the page itself or our own banner)
+    let el = inp; for (let i = 0; i < 14 && el && el !== document.body && el !== document.documentElement; i++, el = el.parentElement) {
+      if (bar && el.contains(bar)) return null; if (last && (el.innerText || '').toLowerCase().includes(last)) return el; } return null; }
+  function priceIn(el) {
+    const txt = (el.innerText || '').replace(/\u2212/g, '-');
+    const m = txt.match(/(?:^|[\s(])([+-]\d{3,5}|EVEN|EVS)(?=$|[\s)])/im); if (!m) return null;
+    return /^EV/i.test(m[1]) ? 100 : Number(m[1]);
+  }
+  function typeStake(inp, v) {
+    inp.focus();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(inp, ''); inp.dispatchEvent(new Event('input', { bubbles: true }));
+    setter.call(inp, String(v)); inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  async function placeBet(bet, cfg) {
+    const what = `${bet.player} ${bet.side === 'over' ? 'o' : bet.side === 'under' ? 'u' : ''}${bet.line ?? ''} ${bet.market} (alert ${am(bet.price)})`;
+    const skip = reason => { show(`🤖 Skipped: ${what} — ${reason}`, '#b91c1c'); hideLater(8000); return { status: 'skipped', reason }; };
+    show(`🤖 Auto-bet: loading ${what}…`);
+    // 1) the slip: exactly one stake box, the bet's player in it, a single-bet Place button
+    let inputs = null;
+    for (let i = 0; i < 30; i++) { const s = stakeInputs(); if (s.length) { inputs = s; break; } await sleep(500); }
+    if (!inputs) return skip('no bet slip (logged in? location on?)');
+    if (inputs.length !== 1) return skip('slip has other bets in it — clear it');
+    const inp = inputs[0];
+    const last = String(bet.player || '').trim().split(/\s+/).pop().toLowerCase();
+    const slip = slipOf(inp, last); if (!slip) return skip('that bet is not in the slip');
+    const okPrice = () => { const p = priceIn(slip); if (p == null) return { ok: false, why: "couldn't read the slip price" };
+      return centsOf(p) <= centsOf(bet.price) + (Number(cfg.centsWorse) || 0) ? { ok: true, p } : { ok: false, why: `price moved to ${am(p)}` }; };
+    let pc = okPrice(); if (!pc.ok) return skip(pc.why);
+    // 2) stake
+    typeStake(inp, cfg.stake); await sleep(400);
+    let btn = placeBtn();
+    if (!btn) return skip('no Place button');
+    if (MULTI.test(label(btn))) return skip(`slip reads "${label(btn).slice(0, 40)}"`);
+    // 3) countdown you can cancel (price re-checked every second)
+    let cancelled = false;
+    for (let s = Math.max(0, Math.round(Number(cfg.delaySec) || 0)); s > 0; s--) {
+      show(`🤖 Betting $${cfg.stake} on ${what} at ${am(pc.p)} in ${s}s <button id="smabX" style="padding:6px 12px;border-radius:8px;border:0;background:#fff;color:#111;font-weight:800;cursor:pointer">Cancel</button>`, '#0f766e');
+      document.getElementById('smabX').onclick = () => { cancelled = true; };
+      for (let k = 0; k < 10 && !cancelled; k++) await sleep(100);
+      if (cancelled) return skip('cancelled by you');
+      pc = okPrice(); if (!pc.ok) return skip(pc.why);
+    }
+    btn = placeBtn(); if (!btn || MULTI.test(label(btn))) return skip('Place button changed');
+    btn.click();
+    // 4) confirmation (a price-change prompt is never accepted)
+    for (let i = 0; i < 24; i++) {
+      await sleep(500);
+      const body = (document.body.innerText || '').slice(0, 20000);
+      if (/(odds|price|line)s? (have |has )?changed|accept (new )?(odds|price|changes)/i.test(body)) return skip('FanDuel says the price changed — not accepted');
+      if (/bets? placed|placed successfully|bet receipt|your bet (is|was) placed/i.test(body)) { show(`✅ Placed $${cfg.stake}: ${what} at ${am(pc.p)}`, '#15803d'); hideLater(8000); return { status: 'placed', got: pc.p, stake: cfg.stake }; }
+    }
+    show(`🤖 Pressed Place on ${what} — check FanDuel to confirm`, '#a16207'); hideLater(10000);
+    return { status: 'pending', reason: 'pressed Place, no receipt seen', got: pc.p, stake: cfg.stake };
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _s, reply) => {
+    if (!msg || msg.type !== 'placeBet') return;
+    placeBet(msg.bet, msg.cfg).then(reply, e => reply({ status: 'skipped', reason: 'error: ' + (e && e.message) }));
+    return true;
+  });
+})();
