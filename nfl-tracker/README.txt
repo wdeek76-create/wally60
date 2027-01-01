@@ -111,3 +111,4 @@ STORAGE BUTTON
 * Send to Partners: re-checks live prices each time and leaves out any pick no book has at/better than its play-to (or no book offers at all). The play-to partners see is 10 cents worse, rounded to the next worse 5 (-143 → -155, +125 → +115); the tracker's own play-to is unchanged.
 * Nick card: each pick on it is tracked at the card's live best price + book (not PropShop's odds, kept as psOdds). First card wins; re-pastes don't move it; graded picks untouched.
 * Send to Discord (Partners and Nick) posts TEXT now instead of the picture: same picks, drop rules, Sent logging and Nick tracking; role ping on the first message; split under Discord's 2000-character limit; no dashes/dots as separators. Nick's text adds each pick's sources. The 🖼 card buttons still make the picture.
+* Nick's 🖼 card picture is the table layout again (same dark theme); Partners card stays tiles.
