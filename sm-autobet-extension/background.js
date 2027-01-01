@@ -5,6 +5,13 @@ const get = k => new Promise(r => chrome.storage.local.get(k, v => r(v)));
 const set = o => new Promise(r => chrome.storage.local.set(o, r));
 const etDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
 let queue = [], busy = false;
+// ON only when you turn it on: it lives in session storage (gone when the browser closes) and switches itself off after ON_HOURS
+const ON_HOURS = 4;
+async function isOn() { const { onUntil = 0 } = await chrome.storage.session.get('onUntil'); const on = Date.now() < onUntil; paintBadge(on); return on; }
+function paintBadge(on) { chrome.action.setBadgeText({ text: on ? 'ON' : '' }); chrome.action.setBadgeBackgroundColor({ color: '#16a34a' }); }
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'session' && ch.onUntil) paintBadge(Date.now() < (ch.onUntil.newValue || 0)); });
+chrome.runtime.onStartup.addListener(() => paintBadge(false));
+chrome.runtime.onInstalled.addListener(() => { chrome.storage.session.set({ onUntil: 0 }); paintBadge(false); });
 
 async function log(entry, smTab) {
   const { abLog = [] } = await get('abLog');
@@ -41,7 +48,7 @@ async function run() {
       const { bet, smTab } = queue.shift();
       const cfg = { ...DEF, ...(await get('cfg')).cfg };
       const base = { id: bet.id, player: bet.player, line: bet.line, market: bet.market, price: bet.price };
-      if (!cfg.on) { await log({ ...base, status: 'skipped', reason: 'auto-bet is off' }, smTab); continue; }
+      if (!(await isOn())) { await log({ ...base, status: 'skipped', reason: 'auto-bet is off' }, smTab); continue; }
       if (Date.now() - (bet.at || 0) > cfg.maxAgeSec * 1000) { await log({ ...base, status: 'skipped', reason: 'alert too old' }, smTab); continue; }
       const { done = {} } = await get('done');
       if (done[bet.id]) continue;                                   // each alert bets once, ever
