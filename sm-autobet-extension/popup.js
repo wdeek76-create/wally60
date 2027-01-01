@@ -3,13 +3,12 @@ const etDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_Yo
 const $ = id => document.getElementById(id);
 chrome.storage.local.get(['cfg', 'abLog', 'spent'], ({ cfg = {}, abLog = [], spent = {} }) => {
   const c = { ...DEF, ...cfg };
-  let onUntil = 0;
-  const paint = () => { const on = Date.now() < onUntil;
-    $('on').textContent = on ? `ON until ${new Date(onUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} — tap to stop` : 'OFF — tap to start';
-    $('on').style.background = on ? '#16a34a' : '#475569'; };
-  chrome.storage.session.get('onUntil', v => { onUntil = v.onUntil || 0; paint(); });
+  let on = false, out = false;
+  const paint = () => { $('on').textContent = on ? 'ON — betting alerts (tap to stop)' : 'OFF — tap to start'; $('on').style.background = on ? '#16a34a' : '#475569';
+    $('out').style.display = out && !on ? '' : 'none'; };
+  chrome.storage.local.get(['abOn', 'abOut'], v => { on = !!v.abOn; out = !!v.abOut; paint(); });
   ['stake', 'dailyMax', 'delaySec', 'centsWorse'].forEach(k => { $(k).value = c[k]; $(k).onchange = () => { const v = Number($(k).value); if (!isNaN(v) && v >= 0) { c[k] = v; chrome.storage.local.set({ cfg: c }); } }; });
-  $('on').onclick = () => { onUntil = Date.now() < onUntil ? 0 : Date.now() + 4 * 3600e3; chrome.storage.session.set({ onUntil }); paint(); };
+  $('on').onclick = () => { on = !on; out = false; chrome.storage.local.set({ abOn: on, abOut: false }); paint(); };
   $('today').textContent = `Today: $${spent[etDay()] || 0} of $${c.dailyMax} bet`;
   const am = p => (p > 0 ? '+' : '') + p;
   $('log').innerHTML = abLog.slice(0, 25).map(x => `<div>${x.status === 'placed' ? '✅' : x.status === 'pending' ? '⏳' : '⏭'} ${new Date(x.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} ${x.player || ''} ${x.line ?? ''} ${x.market || ''}${x.got != null ? ' @ ' + am(x.got) : ''}${x.reason ? ' — ' + x.reason : ''}</div>`).join('') || '<div class="dim">No bets yet.</div>';

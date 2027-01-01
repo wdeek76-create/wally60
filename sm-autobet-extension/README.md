@@ -10,7 +10,8 @@ Bets Sharp Money's FanDuel alerts for you, using your exact SM settings: the sam
 
 ## Use
 - Click the 🤖 extension icon → tap **OFF — tap to start**. The icon shows a green **ON** while it's running.
-- It's only on when you turn it on: it switches itself **off after 4 hours** and **whenever you close the browser**, and it's off after install / updates.
+- It stays on until **you** turn it off (Sharp Money's own time windows decide what gets sent / bet).
+- **FanDuel signed out?** It turns itself **off**, the icon shows a red **OUT**, you get a desktop notification and a toast in Sharp Money. Log back in and turn it on again.
 - Keep **one FanDuel tab open and logged in** (location on) and the **Sharp Money page open**.
 - Defaults: **$60 a bet**, **$600 a day max**, **5 s countdown** before Place, **alert price or better**. All changeable in the popup.
 

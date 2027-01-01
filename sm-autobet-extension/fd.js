@@ -41,10 +41,15 @@
     const what = `${bet.player} ${bet.side === 'over' ? 'o' : bet.side === 'under' ? 'u' : ''}${bet.line ?? ''} ${bet.market} (alert ${am(bet.price)})`;
     const skip = reason => { show(`🤖 Skipped: ${what} — ${reason}`, '#b91c1c'); hideLater(8000); return { status: 'skipped', reason }; };
     show(`🤖 Auto-bet: loading ${what}…`);
+    // signed out? (a Log in / Join button showing, or FanDuel's login screen) -> tell the extension, it switches off
+    const loggedOut = () => [...document.querySelectorAll('button, a, [role="button"]')].some(el => visible(el) && /^(log ?in|sign ?in|login|log in to bet|join now)$/i.test(label(el)))
+      || /please log ?in|log in to (place|continue|bet)|session (has )?expired/i.test((document.body.innerText || '').slice(0, 20000));
+    await sleep(1500);
+    if (loggedOut()) { show(`🔒 FanDuel is signed out — auto-bet turned OFF. Log in, then turn it back on.`, '#b91c1c'); return { status: 'loggedout', reason: 'signed out' }; }
     // 1) the slip: exactly one stake box, the bet's player in it, a single-bet Place button
     let inputs = null;
     for (let i = 0; i < 30; i++) { const s = stakeInputs(); if (s.length) { inputs = s; break; } await sleep(500); }
-    if (!inputs) return skip('no bet slip (logged in? location on?)');
+    if (!inputs) { if (loggedOut()) { show(`🔒 FanDuel is signed out — auto-bet turned OFF.`, '#b91c1c'); return { status: 'loggedout', reason: 'signed out' }; } return skip('no bet slip (location on?)'); }
     if (inputs.length !== 1) return skip('slip has other bets in it — clear it');
     const inp = inputs[0];
     const last = String(bet.player || '').trim().split(/\s+/).pop().toLowerCase();

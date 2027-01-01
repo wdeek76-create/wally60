@@ -5,13 +5,20 @@ const get = k => new Promise(r => chrome.storage.local.get(k, v => r(v)));
 const set = o => new Promise(r => chrome.storage.local.set(o, r));
 const etDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
 let queue = [], busy = false;
-// ON only when you turn it on: it lives in session storage (gone when the browser closes) and switches itself off after ON_HOURS
-const ON_HOURS = 4;
-async function isOn() { const { onUntil = 0 } = await chrome.storage.session.get('onUntil'); const on = Date.now() < onUntil; paintBadge(on); return on; }
-function paintBadge(on) { chrome.action.setBadgeText({ text: on ? 'ON' : '' }); chrome.action.setBadgeBackgroundColor({ color: '#16a34a' }); }
-chrome.storage.onChanged.addListener((ch, area) => { if (area === 'session' && ch.onUntil) paintBadge(Date.now() < (ch.onUntil.newValue || 0)); });
-chrome.runtime.onStartup.addListener(() => paintBadge(false));
-chrome.runtime.onInstalled.addListener(() => { chrome.storage.session.set({ onUntil: 0 }); paintBadge(false); });
+// ON / OFF is yours alone: stays on until you tap it off (Sharp Money's own time windows decide what gets sent).
+// The one exception: FanDuel signed out -> it turns itself off and tells you, so nothing piles up.
+async function isOn() { const { abOn = false } = await get('abOn'); paintBadge(abOn); return abOn; }
+async function paintBadge(on) { const { abOut = false } = await get('abOut');
+  chrome.action.setBadgeText({ text: on ? 'ON' : abOut ? 'OUT' : '' }); chrome.action.setBadgeBackgroundColor({ color: on ? '#16a34a' : '#dc2626' }); }
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && (ch.abOn || ch.abOut)) isOn(); });
+chrome.runtime.onStartup.addListener(() => isOn());
+chrome.runtime.onInstalled.addListener(() => isOn());
+async function signedOut(smTab, base) {
+  await set({ abOn: false, abOut: true });
+  await log({ ...base, status: 'skipped', reason: 'FanDuel is signed out — auto-bet turned OFF. Log back in, then turn it on.' }, smTab);
+  try { chrome.notifications.create('smabOut', { type: 'basic', iconUrl: 'icon.png', title: 'SM Auto-Bet turned OFF', message: 'FanDuel signed you out. Log back in, then turn auto-bet on again.', priority: 2 }); } catch (e) {}
+  queue.length = 0;
+}
 
 async function log(entry, smTab) {
   const { abLog = [] } = await get('abLog');
@@ -61,6 +68,7 @@ async function run() {
       else tab = await chrome.tabs.create({ url: bet.url, active: false });
       await waitLoaded(tab.id);
       const r = await ask(tab.id, { type: 'placeBet', bet, cfg });
+      if (r.status === 'loggedout') { await signedOut(smTab, base); continue; }
       if (r.status === 'placed' || r.status === 'pending') { const s2 = (await get('spent')).spent || {}; s2[day] = (s2[day] || 0) + cfg.stake; await set({ spent: s2 }); }
       await log({ ...base, ...r }, smTab);
     }
