@@ -5971,6 +5971,66 @@ function setDiscordWebhook(kind = 'partners') {
   if (currentTab === 'sent') render();
   return _discordHook(kind) || u;
 }
+// Discord text version of the card: bold player + line + live best price, then play to, the other books
+// and depth; alt lines; on Nick's also the sources. No dashes or dots as separators, just spaces.
+function _discordCardText(shown, oddsByGame, forNick) {
+  const B = t => '**' + t + '**';
+  const pt = gt => { const m = (gt || '').match(/(\d+):(\d+)\s*(AM|PM)/i); if (!m) return 9999; return ((parseInt(m[1]) % 12) + (/pm/i.test(m[3]) ? 12 : 0)) * 60 + parseInt(m[2]); };
+  const fmtD = d => { const x = new Date(d + 'T12:00:00'); return isNaN(x) ? '' : x.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }).replace(/,/g, ''); };
+  const srcShort = { ftn: 'FTN', '4for4': '4for4', rotowire: 'RW', fantasy_points: 'FP', dimers: 'Dimers', rts: 'RTS', blitz: 'Blitz', stok: 'STOK' };
+  const first = shown.map(x => x.p.date).filter(Boolean).sort()[0] || '';
+  const wk = first ? (weekRange(isoWeek(first)).label || '').split(' (')[0] : '';
+  const out = [B('NFL Model' + (/^Week/.test(wk) ? '  ' + wk : '')) + '  ' + shown.length + ' props', ''];
+  const byDate = {};
+  shown.forEach(x => { (byDate[x.p.date || ''] = byDate[x.p.date || ''] || []).push(x); });
+  const dates = Object.keys(byDate).sort();
+  dates.forEach(d => {
+    if (dates.length > 1) { out.push(B(fmtD(d)), ''); }
+    const byG = {};
+    byDate[d].forEach(x => { (byG[x.p.game || ''] = byG[x.p.game || ''] || []).push(x); });
+    Object.keys(byG).sort((a, b) => pt(byG[a][0].p.gameTime) - pt(byG[b][0].p.gameTime)).forEach(g => {
+      out.push(B(g || 'NFL') + (byG[g][0].p.gameTime ? '  ' + byG[g][0].p.gameTime : ''));
+      byG[g].forEach(({ p, best, pt: ptt, ok, srcs, agree }, i) => {
+        if (i) out.push('');
+        const sd = p.side === 'O' ? 'O' : 'U', mk = (MARKET_MAP[p.market] || { label: p.market }).label;
+        out.push(B(p.player + (p.team ? ' (' + p.team + ')' : '')) + '  ' + B(sd + p.line + ' ' + mk) + (best ? '  ' + _ooFmtPrice(best.price) + ' ' + best.sportsbook : ''));
+        const rows = (oddsByGame || {})[p.game || ''] || [];
+        const m = rows.length ? ooMatchProp(p, rows) : { exact: [], other: [] };
+        const others = (ok || []).slice(1).map(o => o.sportsbook + ' ' + _ooFmtPrice(o.price));
+        const dl = ptt ? _ooDepthLine(m.exact, ptt.odds) : null, dm = dl && dl.match(/: (\$[\d.]+k?)/);
+        out.push('Play to ' + B(ptt ? ptt.odds : p.odds) + (others.length ? '  ' + others.join('  ') : '') + (dm ? '  Depth ' + dm[1] : ''));
+        _ooGroupOther(p, m.other).filter(x => x.pt).forEach(x => {
+          const gok = x.rows.filter(o => _ooPlayable(o.price, x.pt.odds)); if (!gok.length) return;
+          out.push('Alt ' + B(sd + x.points) + ' play to ' + B(_ooFmtPrice(x.pt.odds)) + '  ' + gok.slice().sort((a, b) => parseInt(b.price) - parseInt(a.price)).map(o => o.sportsbook + ' ' + _ooFmtPrice(o.price)).join('  '));
+        });
+        if (forNick && (srcs || []).length) {
+          const one = (x, faint) => (x.src === 'blitz' ? 'Blitz' : (srcShort[x.src] || x.src)) + (x.proj != null ? ' ' + x.proj : '') + (x.ev != null && !isNaN(x.ev) ? ' +' + Number(x.ev).toFixed(1) + '%' : '');
+          out.push('Sources  ' + srcs.map(x => one(x)).concat((agree || []).map(x => one(x))).join('  '));
+        }
+      });
+      out.push('');
+    });
+  });
+  while (out.length && out[out.length - 1] === '') out.pop();
+  return out.join('\n').replace(/[—–·•]/g, ' ').replace(/ {3,}/g, '  ');
+}
+// Post text to a Discord webhook: split under Discord's 2000-character limit on blank lines; the role
+// ping goes on the first message only.
+async function _discordPostText(text, kind = 'partners') {
+  const hook = _discordHook(kind) || setDiscordWebhook(kind);
+  if (!hook) return false;
+  const role = _discordRole(kind);
+  const chunks = _tgChunks(text, 1900 - (role ? 30 : 0));
+  for (let i = 0; i < chunks.length; i++) {
+    const fd = new FormData();
+    fd.append('payload_json', JSON.stringify({
+      content: (i === 0 && role ? `<@&${role}>\n` : '') + chunks[i],
+      allowed_mentions: { parse: [], roles: i === 0 && role ? [role] : [] },
+    }));
+    await fetch(hook, { method: 'POST', body: fd, mode: 'no-cors' });
+  }
+  return true;
+}
 async function _discordPost(blob, fname, content, kind = 'partners') {
   const hook = _discordHook(kind) || setDiscordWebhook(kind);
   if (!hook) return false;
@@ -6795,7 +6855,7 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
         if (!ok.length) { console.log('[card] dropped (nothing at stop):', p.player, p.side + p.line, mkt, '| stop', pt.odds, '| board:', m.exact.map(o => o.sportsbook + ' ' + o.price).join(', ') || 'no rows at this line'); return; }
         shown++;
         const best = ok[0] || null;
-        cardShown.push({ p, best, pt });
+        cardShown.push({ p, best, pt, ok, srcs: srcs.map(x => ({ src: x.src, proj: x.proj, ev: _evOf(x) })), agree: qualStandalone.map(a => ({ src: a.src, proj: a.proj, ev: a.liveEv != null ? a.liveEv : a.ev })) });
         const pctTag = (o, sz) => _ooIsExch(o.sportsbook) ? `<span style="font:700 ${sz}px 'JetBrains Mono',monospace;color:#fff;line-height:1;margin-left:2px">(${Math.round(Number(_ooImplPct(o.price)))}%)</span>` : '';
         const liqTag = (o, sz) => _ooIsExch(o.sportsbook) && o.limits?.max ? `<span style="font:700 ${sz}px 'JetBrains Mono',monospace;color:#fff;line-height:1;margin-left:8px">${_ooFmtUsd(o.limits.max)}</span>` : '';
         const bestCell = best ? `<div style="display:inline-flex;align-items:center;gap:8px;line-height:1">${_badgesFor(best, 1.3)}<span style="font:800 19px 'JetBrains Mono',monospace;color:#fff;line-height:1;white-space:nowrap">${_ooFmtPrice(best.price)}${pctTag(best, 13)}</span></div>`
@@ -6941,7 +7001,9 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
     try {
       const shots = [];
       const base = `nfl-props${forNick ? '-nick' : ''}-${pg.date}${pg.multiDate ? '_to_' + pg.dateTo : ''}`;
-      for (let hi = 0; hi < htmls.length; hi++) {
+      // Sending to Discord posts TEXT now (same picks, same drop rules, same tracking) — the picture
+      // is only made for the 🖼 card buttons
+      for (let hi = 0; hi < (opts.send ? 0 : htmls.length); hi++) {
         if (htmls.length > 1) setBtn(`Rendering ${hi + 1}/${htmls.length}…`);
         panel.innerHTML = htmls[hi];
         await new Promise(r => setTimeout(r, 60));
@@ -6949,15 +7011,15 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
         const b = await new Promise(r => canvas.toBlob(r, 'image/png'));
         shots.push({ blob: b, fname: base + (htmls.length > 1 ? `-${hi + 1}of${htmls.length}` : '') + '.png' });
       }
-      const blob = shots[0].blob, fname = shots[0].fname;
+      const blob = shots[0] ? shots[0].blob : null, fname = shots[0] ? shots[0].fname : base + '.png';
       const files = shots.map(x => new File([x.blob], x.fname, { type: 'image/png' }));
       const file = files[0];
       if (opts.send) {
         if (!cardShown.length) { alert('Nothing made the card (every pick was dropped by the live re-check), so nothing was sent.'); }
         else {
           setBtn('Sending…');
-          // just the picture(s) (plus the role tag) — no caption text; all pages in one post
-          if (await _discordPost(shots, fname, '', mode)) {
+          const txt = _discordCardText(cardShown, oddsByGame, forNick);
+          if (await _discordPostText(txt, mode)) {
             const added = forNick ? 0 : logSentPicks(cardShown); // only the Partners card feeds the Sent tracker
             // text version of what went out, on the clipboard (paste it back on the Sent tab if ever needed)
             _copyText(cardShown.map(({ p, best }) => _sentTextLine({ player: p.player, side: p.side, line: p.line, market: p.market, odds: best ? _ooFmtPrice(best.price) : String(p.odds || '') })).join('\n'));
