@@ -112,3 +112,5 @@ STORAGE BUTTON
 * Nick card: each pick on it is tracked at the card's live best price + book (not PropShop's odds, kept as psOdds). First card wins; re-pastes don't move it; graded picks untouched.
 * Send to Discord (Partners and Nick) posts TEXT now instead of the picture: same picks, drop rules, Sent logging and Nick tracking; role ping on the first message; split under Discord's 2000-character limit; no dashes/dots as separators. Nick's text adds each pick's sources. The 🖼 card buttons still make the picture.
 * Nick's 🖼 card picture is the table layout again (same dark theme); Partners card stays tiles.
+* Nick's table: TRACKING PRICE column (was Best price); columns now Player · Prop · Tracking price · Books · Sources (compact one line per source: proj, edge, play-to); tile fonts/sizes.
+* Tracking rule: a pick's tracking price must be Pinnacle, FanDuel, Props Builder, bet105 or an exchange with $500+ at/better than play-to. Only DraftKings (or other books) there = not on the card/copy; Nick's card drops it from tracking.

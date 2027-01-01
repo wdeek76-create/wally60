@@ -5743,8 +5743,8 @@ async function copyEnsemble(mode) {
     const rows = oddsByGame[p.game || ''] || []; if (!rows.length) return true;
     const m = ooMatchProp(p, rows), pt = _ooPlayTo(p);
     if (!m.exact.length && !m.other.length) return false; // the game's board loaded but no book has this prop = not in play
-    if (m.exact.some(o => _ooUsable(o, pt?.odds))) return true;
-    return _ooGroupOther(p, m.other).some(g => g.pt && g.rows.some(o => _ooUsable(o, g.pt.odds)));
+    if (m.exact.some(o => _ooTrackable(o, pt?.odds))) return true;
+    return _ooGroupOther(p, m.other).some(g => g.pt && g.rows.some(o => _ooTrackable(o, g.pt.odds)));
   };
   const copyPlays = mode === 'partners' ? plays.filter(p => !_ensUntracked(p) && _inRange(p)) : plays; // + not dropped by Nick's card
   const _dropped = plays.length - copyPlays.length;
@@ -6802,10 +6802,10 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
       let body = '';
       const tiles = []; // NBA-style tile layout (what the card draws); the table body above is kept as the fallback
       let shown = 0; let lastDate = null;
-      const colCount = forNick ? 7 : 6;
+      const colCount = forNick ? 6 : 4;
       const ordered = pg.plays.slice().sort((a,b) => (pg.multiDate ? String(a.date||'').localeCompare(String(b.date||'')) : 0) || agreeN(b) - agreeN(a) || (b.ev||0) - (a.ev||0));
       ordered.forEach(p => {
-        if (pg.multiDate && p.date !== lastDate) { lastDate = p.date; body += `<tr><td colspan="${colCount}" style="padding:12px 16px 8px;background:#0f172a;border-bottom:2px solid #1e293b;font:800 16px 'Plus Jakarta Sans';color:#fff;letter-spacing:.06em">${fmtDateHdr(p.date)}</td></tr>`; }
+        if (pg.multiDate && p.date !== lastDate) { lastDate = p.date; body += `<tr><td colspan="${colCount}" style="padding:12px 16px 8px;background:#0f172a;border-bottom:2px solid #1e293b;font:800 22px 'Plus Jakarta Sans';color:#fff;letter-spacing:.06em">${fmtDateHdr(p.date)}</td></tr>`; }
         const mkt = (MARKET_MAP[p.market] || { label: p.market }).label;
         const im = a => logos[a] ? `<img src="${logos[a]}" style="width:18px;height:18px;object-fit:contain;vertical-align:middle">` : '';
         const m = ooMatchProp(p, oddsByGame[p.game || ''] || []);
@@ -6849,8 +6849,7 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
         // headline: best price among books that are either a sportsbook or an exchange with ≥$500 to the stop
         // Best price = the best of Pinnacle / FanDuel / Props Builder / an exchange with $500+ to the stop.
         // DraftKings (+ clones) and every other book are only the backup when none of those clears.
-        const _prefHead = o => ['pinnacle', 'fanduel', 'propbuilder', 'propsbuilder'].includes(_bookKey(o.sportsbook)) || (_ooIsExch(o.sportsbook) && deepEnough(o));
-        const headline = okAll.find(_prefHead) || okAll.find(o => !_DK_FAMILY.has(_bookKey(o.sportsbook)) && deepEnough(o)) || okAll.find(deepEnough) || null;
+        const headline = okAll.find(o => _ooTrackable(o, pt?.odds)) || null; // tracking price: Pinnacle / FanDuel / Props Builder / bet105 / deep exchange only
         const ok = headline ? [headline].concat(okAll.filter(o => o !== headline)) : [];  // only thin exchanges at play-to = no main book = not on the card
         if (!ok.length) { console.log('[card] dropped (nothing at stop):', p.player, p.side + p.line, mkt, '| stop', pt.odds, '| board:', m.exact.map(o => o.sportsbook + ' ' + o.price).join(', ') || 'no rows at this line'); return; }
         shown++;
@@ -6886,14 +6885,26 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
         // and what they're actually at now vs. their stale captured edge.
         const staleLine = stalePool.length ? `<div style="font:600 11px 'Plus Jakarta Sans';color:#fbbf24;margin-top:4px">⚠ ${stalePool.map(s => (srcShortMap[s.src]||s.src) + ' now ' + s.liveEv.toFixed(1) + '% (was +' + (s.ev||0).toFixed(1) + '%) — ' + (s.liveEv < 0 ? 'went negative' : 'dropped under 5%')).join(' · ')}</div>` : '';
         const agrees = '';
+        // ── Nick table row (tile typography): player · prop · tracking price · books · sources
+        const _sc = { ftn: '#22c55e', '4for4': '#f59e0b', rotowire: '#3b82f6', stok: '#ec4899', dimers: '#a78bfa', blitz: '#14b8a6', rts: '#f97316', fantasy_points: '#eab308' };
+        const _fairR = pt && pt.odds ? 1.05 / _ooToDec(pt.odds) : null;
+        const _edgeR = price => _fairR ? _fairR * _ooToDec(price) - 1 : null;
+        const _fmtER = e => e == null || !forNick ? '' : (e >= 0 ? '+' : '') + (e * 100).toFixed(1) + '%';
+        const _depR = o => _ooIsExch(o.sportsbook) ? ooDepthLevels(o, pt?.odds).reduce((a2, l) => a2 + l.size, 0) : 0;
+        const srcRow = (src, proj, ev, faint) => { const c = _sc[src] || '#64748b'; const sp = _sourceFairProb({ odds: p.odds, ev }); const spt = sp ? _ooFmtPrice(_ooToAm(1.05 / sp)) : '';
+          return `<div style="display:grid;grid-template-columns:70px 64px 78px 64px;align-items:center;gap:6px;padding:5px 10px;border-radius:9px;border-left:4px solid ${c};background:${c}${faint ? '0d' : '18'};font:700 16px 'JetBrains Mono',monospace;color:#e5e7eb;white-space:nowrap">
+            <span style="color:${c};font-weight:800">${src === 'blitz' ? 'BLITZ' : (srcShortMap[src] || src).toUpperCase()}</span><span style="color:#fff">${proj != null ? fmtP(proj) : ''}</span>
+            <span style="color:#4ade80">${ev != null && !isNaN(ev) ? '+' + Number(ev).toFixed(1) + '%' : '✓'}</span><span style="color:#fbbf24">${spt}</span></div>`; };
+        const srcCell = `<div style="display:flex;flex-direction:column;gap:5px">${srcs.slice().sort((a2, b2) => _evOf(b2) - _evOf(a2)).map(x => srcRow(x.src, x.proj, _evOf(x))).join('')}${qualStandalone.map(a2 => srcRow(a2.src, a2.proj, a2.liveEv != null ? a2.liveEv : a2.ev, true)).join('')}</div>${staleLine}`;
+        const bookCell = ok.slice(1).map(o => { const d = _depR(o); return `<span style="display:inline-flex;align-items:center;gap:6px;margin:4px 14px 4px 0;white-space:nowrap">${_badgesFor(o, 1.2)}<span style="font:800 21px 'JetBrains Mono',monospace;color:#fff">${_ooFmtPrice(o.price)}</span><span style="font:700 14px 'JetBrains Mono',monospace;color:#4ade80">${_fmtER(_edgeR(o.price))}</span>${d ? `<span style="font:700 14px 'JetBrains Mono',monospace;color:#fbbf24">${_ooFmtUsd(d)}</span>` : ''}</span>`; }).join('');
+        const bd = best ? _depR(best) : 0;
         body += `<tr style="background:#0b0f19">
-          ${forNick ? td(`<span style="display:inline-block;min-width:44px;padding:8px 12px;border:2px solid ${gradeColor};border-radius:10px;color:${gradeColor};font:800 22px 'JetBrains Mono',monospace">${n}</span>`, 'center') : ''}
-          ${td(`<div style="display:flex;align-items:center;gap:14px">${headImg}<div><div style="font:800 19px 'Plus Jakarta Sans';color:#fff">${escHtml(p.player)}</div><div style="font:600 14px 'Plus Jakarta Sans';color:#fff;margin-top:3px;display:flex;align-items:center;gap:6px">${escHtml(p.team||'')}${p.team?' · ':''}${im(t[0])} ${t[0]} @ ${im(t[1])} ${t[1]} · ${escHtml(p.gameTime||'')}</div></div></div>`)}
-          ${td(`<div style="font:800 18px 'Plus Jakarta Sans';color:#fff;letter-spacing:.02em">${escHtml(mkt)}</div>`, 'center', 'background:#0d1526')}
-          ${td(`<div style="font:800 26px 'JetBrains Mono',monospace;color:#fff;line-height:1;margin-bottom:8px">${p.line}</div><span style="display:inline-block;padding:6px 18px;border-radius:999px;border:2px solid ${p.side==='O'?'rgba(251,146,60,.6)':'rgba(56,189,248,.55)'};background:${p.side==='O'?'rgba(251,146,60,.10)':'rgba(56,189,248,.10)'};font:800 17px 'Plus Jakarta Sans';color:${p.side==='O'?'#fb923c':'#7dd3fc'};letter-spacing:.08em">${p.side==='O'?'OVER':'UNDER'}</span><div style="font:700 13px 'JetBrains Mono',monospace;color:#fff;margin-top:3px">play to ${pt.odds}</div>`, 'center')}
-          ${forNick ? td(`<div style="display:flex;flex-wrap:wrap;max-width:560px">${pills}${agreeTiles}</div>${staleLine}`) : ''}
-          ${td(bestCell, 'center', 'white-space:nowrap')}
-          ${td(`<div style="max-width:380px">${otherBooks||'<span style="color:#fff">—</span>'}</div>${liqLine}${altTxt?`<div style="font:600 13px 'JetBrains Mono',monospace;color:#c4b5fd;margin-top:5px;line-height:1.5">${altTxt}</div>`:''}`)}
+          ${forNick ? td(`<span style="display:inline-block;min-width:48px;padding:8px 12px;border:2px solid ${gradeColor};border-radius:12px;color:${gradeColor};font:800 24px 'Plus Jakarta Sans'">${n}</span>`, 'center') : ''}
+          ${td(`<div style="display:flex;align-items:center;gap:14px">${headUri ? `<img src="${headUri}" style="width:66px;height:66px;border-radius:50%;object-fit:cover;background:#111827;border:2px solid #334155">` : `<div style="width:66px;height:66px;border-radius:50%;background:#111827;border:2px solid #334155"></div>`}<div><div style="font:800 26px 'Plus Jakarta Sans';color:#fff;white-space:nowrap">${escHtml(p.player)}${p.team ? ` <span style="font:700 16px 'Plus Jakarta Sans';color:#94a3b8">${escHtml(p.team)}</span>` : ''}</div><div style="font:700 16px 'Plus Jakarta Sans';color:#cbd5e1;margin-top:4px;display:flex;align-items:center;gap:6px;white-space:nowrap">${im(t[0])} ${t[0]} <span style="color:#64748b">@</span> ${im(t[1])} ${t[1]} <span style="color:#94a3b8">${escHtml(p.gameTime||'')}</span></div></div></div>`)}
+          ${td(`<div style="font:800 38px 'Plus Jakarta Sans';line-height:1.05;white-space:nowrap"><span style="color:${p.side === 'O' ? '#22c55e' : '#f87171'}">${p.side === 'O' ? 'O' : 'U'}${p.line}</span> <span style="font-size:20px;color:#fff;letter-spacing:.04em">${escHtml(mkt.toUpperCase())}</span></div><div style="font:700 20px 'Plus Jakarta Sans';color:#e2e8f0;margin-top:6px">play to <b style="color:#fff">${pt.odds}</b></div>`)}
+          ${td(best ? `<div style="display:flex;align-items:center;gap:10px;justify-content:center">${_badgesFor(best, 1.6)}<div style="text-align:right"><div style="font:800 40px 'JetBrains Mono',monospace;color:#60a5fa;line-height:1">${_ooFmtPrice(best.price)}</div><div style="font:700 15px 'JetBrains Mono',monospace;color:#4ade80;margin-top:4px">${[_fmtER(_edgeR(best.price)), bd ? _ooFmtUsd(bd) : ''].filter(Boolean).join('  ')}</div></div></div>` : '—', 'center', 'white-space:nowrap')}
+          ${td(`<div style="max-width:520px">${bookCell || '<span style="color:#64748b">no other books</span>'}</div>${liqLine}${altTxt ? `<div style="font:700 15px 'JetBrains Mono',monospace;color:#c4b5fd;margin-top:6px;line-height:1.5">${altTxt}</div>` : ''}`)}
+          ${forNick ? td(srcCell) : ''}
         </tr>`;
         {
           // ── Tile ─────────────────────────────────────────────────────────────
@@ -6973,12 +6984,13 @@ async function makeDiscordCard(mode = 'partners', opts = {}) {
       }
       return `
       <div style="width:${TW}px;padding:24px;background:#020617;box-sizing:border-box;font-family:'Plus Jakarta Sans',sans-serif">
-        <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:12px">
-          <div style="font:800 26px 'Plus Jakarta Sans';color:#fff;letter-spacing:.04em">${pg.multiDate ? fmtDateHdr(pg.date) + ' – ' + fmtDateHdr(pg.dateTo) : fmtDateHdr(pg.date)} <span style="color:#fff;font-size:16px;margin-left:8px">NFL PROPS</span></div>
-          <div style="font:700 15px 'Plus Jakarta Sans';color:#fff;letter-spacing:.06em">${shown} PROPS</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin:0 4px 20px">
+          <div style="font:800 26px 'Plus Jakarta Sans';color:#94a3b8;letter-spacing:.14em">NFL PROPS</div>
+          <div style="font:800 44px 'Plus Jakarta Sans';color:#fff;letter-spacing:.02em">${pg.multiDate ? fmtDateHdr(pg.date) + ' – ' + fmtDateHdr(pg.dateTo) : fmtDateHdr(pg.date)}</div>
+          <div style="font:800 36px 'Plus Jakarta Sans';color:#60a5fa">${shown} PROPS</div>
         </div>
         <table style="width:100%;border-collapse:collapse;border:1px solid #1e293b;border-radius:14px;overflow:hidden">
-          <thead><tr>${forNick ? th('AGREE','center') : ''}${th('PLAYER · GAME')}${th('MARKET','center')}${th('SIDE','center')}${forNick ? th('SOURCES · EDGE · PROJ') : ''}${th('BEST PRICE','center')}${th('BOOKS · ALTS')}</tr></thead>
+          <thead><tr>${forNick ? th('AGREE','center') : ''}${th('PLAYER · GAME')}${th('PROP')}${th('TRACKING PRICE','center')}${th('BOOKS · ALTS')}${forNick ? th('SOURCES  proj · edge · play to') : ''}</tr></thead>
           <tbody>${body}</tbody>
         </table>
       </div>`;
@@ -8220,6 +8232,16 @@ function _ooPlayable(price, playTo){ if(!playTo) return true; return parseInt(pr
 // an exchange, $500+ sitting at/better than play-to (top level + everything behind it). Thinner exchange
 // books are still listed with the other books, just never as the main one. No size data at all = kept.
 const OO_MIN_EXCH_DEPTH = 500;
+// Books a pick can be TRACKED at (the main/headline price): Pinnacle, FanDuel, Props Builder, bet105, or an
+// exchange with $500+ at/better than play-to. DraftKings & co. can be listed, never tracked. Nothing
+// trackable at play-to = the pick doesn't make the card/copy (and Nick's card drops it from tracking).
+const OO_TRACK_BOOKS = ['pinnacle', 'fanduel', 'propbuilder', 'propsbuilder', 'bet105'];
+function _ooTrackable(o, playTo) {
+  if (!_ooPlayable(o.price, playTo)) return false;
+  const k = String(o.sportsbook || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (OO_TRACK_BOOKS.includes(k)) return true;
+  return _ooIsExch(o.sportsbook) && _ooUsable(o, playTo);
+}
 function _ooHasSize(o){ return (Array.isArray(o.order_book) && o.order_book.length) || !!(o.limits && o.limits.max); }
 function _ooUsable(o, playTo){
   if (!_ooPlayable(o.price, playTo)) return false;
@@ -8413,9 +8435,7 @@ function _partnersPickLines(p, rows, pt, mktLabel) {
   if (rows && rows.length) {
     const m = ooMatchProp(p, rows);
     const okAll = m.exact.filter(o => _ooPlayable(o.price, ptOdds));
-    const pref = o => ['pinnacle', 'fanduel', 'propbuilder', 'propsbuilder'].includes(_bookKey(o.sportsbook)) || (_ooIsExch(o.sportsbook) && _ooUsable(o, ptOdds));
-    const main = okAll.slice().sort((a, b) => parseInt(b.price) - parseInt(a.price)).find(o => _ooUsable(o, ptOdds) && pref(o))
-      || okAll.slice().sort((a, b) => parseInt(b.price) - parseInt(a.price)).find(o => _ooUsable(o, ptOdds));
+    const main = okAll.slice().sort((a, b) => parseInt(b.price) - parseInt(a.price)).find(o => _ooTrackable(o, ptOdds));
     const ok = main ? [main].concat(okAll.filter(o => o !== main)) : [];
     out.push('Play to ' + B(_partnerPlayTo(ptOdds || p.odds)) + (ok.length ? ' · ' + books(ok) : m.exact.length ? ' · (nothing at play-to yet)' : '') + (ptOdds ? depth(m.exact, ptOdds) : ''));
     _ooGroupOther(p, m.other).filter(g => g.pt).forEach(g => {
