@@ -2319,9 +2319,9 @@ function renderTracker() {
           font-family:'Inter',sans-serif;">⧉ Send to Nick</button>
         <button id="copy-picks-btn" onclick="sendNhlCard('copy')" title="The Discord card's picks (still inside play-to) as text with every book, copied to the clipboard" style="background:#0a1628;border:1px solid #0d2035;color:#9fb8d6;border-radius:6px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">⧉ Copy picks</button>
         <button id="salt-btn" onclick="if(event.shiftKey){setNhlSaltTelegram();return;}sendNhlCard('salt')" title="Nick's picks as plain text (no sources, no picture) to SALT on Telegram — shift-click to change the bot / chat" style="background:#0a1628;border:1px solid #0d2035;color:#f59e0b;border-radius:6px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">✉ Send to SALT</button>
-        <button id="discord-btn" onclick="if(event.shiftKey){setNhlDiscordWebhook();return;}sendNhlCard('discord')" title="Posts the card straight to your Discord channel (shift-click to change the webhook)" style="background:#0a1628;border:1px solid #0d2035;color:#cc66ff;
+        <button id="discord-btn" onclick="if(event.shiftKey){setNhlDiscordWebhook();return;}sendNhlCard('discord')" title="Posts the picks as text (same as SALT) to your Discord channel (shift-click to change the webhook)" style="background:#0a1628;border:1px solid #0d2035;color:#cc66ff;
           border-radius:6px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;
-          font-family:'Inter',sans-serif;">🖼 Send to Discord</button>
+          font-family:'Inter',sans-serif;">Send to Discord</button>
         <button id="me-btn" onclick="sendNhlCard('me')" title="For you only: open bets where FanDuel, Novig or ProphetX is within 10 cents of play-to" style="background:#0a1628;border:1px solid #0d2035;color:#00cc66;
           border-radius:6px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;
           font-family:'Inter',sans-serif;">🖼 My Card (FD/NV/PX)</button>
@@ -7300,6 +7300,28 @@ async function _nhlSaltText(picks, newOnly, sec) {
   });
   return lines.join("\n").slice(0, 4000);   // Telegram allows 4096
 }
+// Discord gets the SALT text as plain text: bold as **, no "·" dots or dashes (the minus on odds stays).
+function _nhlDiscordFromSalt(text) {
+  return String(text || "").replace(/<b>/g, "**").replace(/<\/b>/g, "**").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+    .replace(/\s*·\s*/g, ", ").replace(/\s*[—–]\s*/g, " ").replace(/-(?!\d)/g, " ").replace(/[ \t]{2,}/g, " ").replace(/ +\n/g, "\n");
+}
+async function _nhlPostDiscordText(text) {
+  const url = _nhlDiscordHook(); if (!url) throw new Error("no Discord webhook set");
+  const role = typeof NHL_DISCORD_ROLE !== "undefined" ? NHL_DISCORD_ROLE : "";
+  const chunks = []; let cur = role ? `<@&${role}>\n` : "";
+  text.split("\n\n").forEach(part => { if ((cur + part).length > 1900 && cur.trim()) { chunks.push(cur); cur = ""; } cur += (cur && !cur.endsWith("\n") ? "\n\n" : "") + part; });
+  if (cur.trim()) chunks.push(cur);
+  for (const c of chunks) {
+    const r = await fetch(url, { method: "POST", body: _nhlHookForm({ content: c, allowed_mentions: { parse: [], roles: role ? [role] : [] } }) });
+    if (!r.ok) throw new Error("Discord said " + r.status + " " + (await r.text()).slice(0, 120));
+  }
+}
+function _nhlMarkDiscordSent(picks, today) {
+  const at = new Date().toISOString();
+  picks.forEach(fp => { const real = bets.find(y => y.id === fp.id); if (!real) return; real.sentTo = Object.assign({}, real.sentTo, { discord: today });
+    if (!real.discordSent) Object.assign(real, { discordSent: true, discordOdds: fp.odds, discordBook: fp.book, discordAt: at }); });
+  saveBets();
+}
 // Every card that goes to Discord is kept (this browser's IndexedDB — images are too big for localStorage)
 // and shown on the DISCORD tab, newest first.
 function _nhlCardDb() {
@@ -7534,8 +7556,23 @@ async function sendNhlCard(mode, opts) {
       }
       if (!posted) { const plain = text.replace(/<\/?b>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); try { await navigator.clipboard.writeText(plain); } catch (e) { console.log(plain); } }
       markSentSalt();
-      showNhlToast(posted ? `Posted ${freshPicks.length} to SALT ✓` : "SALT text copied");
+      // Same text to Discord at the same time (when the Discord webhook is set).
+      let toDiscord = false;
+      if (_nhlDiscordHook()) { try { await _nhlPostDiscordText(_nhlDiscordFromSalt(text)); _nhlMarkDiscordSent(freshPicks, today); toDiscord = true; } catch (err) { console.warn("[NHL] Discord text failed", err); showNhlToast("Discord post failed: " + err.message); } }
+      showNhlToast((posted ? `Posted ${freshPicks.length} to SALT ✓` : "SALT text copied") + (toDiscord ? " + Discord ✓" : ""));
       if (btn) { btn.textContent = posted ? "✓ POSTED" : "✓ COPIED"; setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1500); }
+      return;
+    }
+    if (mode === "discord") {   // Discord gets the SALT-style text (no picture)
+      const dtext = _nhlDiscordFromSalt(await _nhlSaltText(freshPicks, newOnly, view === "sec"));
+      if (_nhlDiscordHook()) {
+        try { if (btn) btn.textContent = "Posting…"; await _nhlPostDiscordText(dtext); _nhlMarkDiscordSent(freshPicks, today); showNhlToast(`Posted ${freshPicks.length} to Discord ✓`);
+          if (btn) { btn.textContent = "✓ POSTED"; setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1500); } return; }
+        catch (err) { console.warn("[NHL] Discord text failed", err); alert("Couldn't post to Discord (" + err.message + ") — the text was copied instead. Shift-click Send to Discord to fix the webhook."); }
+      }
+      try { await navigator.clipboard.writeText(dtext); } catch (e) { console.log(dtext); }
+      showNhlToast("Discord text copied");
+      if (btn) { btn.textContent = "✓ COPIED"; setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1500); }
       return;
     }
     if (btn) btn.textContent = "Building…";
