@@ -93,16 +93,19 @@
     // press Enter in the stake box, like you do (your Enter extension / FanDuel presses Place); only if nothing happened
     // after 3s does it click the Place button itself -- never both
     const enter = t => inp.dispatchEvent(new KeyboardEvent(t, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    // Only clicks Place itself if Enter changed NOTHING on the page for 4s (no receipt, no spinner, no slip change) --
+    // if anything moved at all, the bet may be in, and it is never pressed a second time.
+    const snap = () => (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 30000);
+    const before = snap();
     inp.focus(); enter('keydown'); enter('keypress'); enter('keyup');
-    const gone = () => !inp.isConnected || !visible(inp) || /bets? placed|placed successfully|bet receipt|your bet (is|was) placed/i.test((document.body.innerText || '').slice(0, 20000));
-    for (let i = 0; i < 6 && !gone(); i++) await sleep(500);
-    if (!gone()) { const b2 = placeBtn(); if (b2 && !MULTI.test(label(b2))) b2.click(); }
+    let changed = false; for (let i = 0; i < 8 && !changed; i++) { await sleep(500); changed = snap() !== before; }
+    if (!changed) { const b2 = placeBtn(); if (b2 && !MULTI.test(label(b2))) b2.click(); }
     // 4) confirmation (a price-change prompt is never accepted)
     for (let i = 0; i < 24; i++) {
       await sleep(500);
       const body = (document.body.innerText || '').slice(0, 20000).replace(/accept odds movements?/ig, '');   // the slip's own setting, not a prompt
-      if (/(odds|price|line)s? (have |has )?(changed|moved)|accept (new )?(odds|price|changes)\b/i.test(body)) { await restore(); return skip('FanDuel says the price changed — not accepted'); }
-      if (/bets? placed|placed successfully|bet receipt|your bet (is|was) placed/i.test(body)) { await restore(); show(`✅ Placed $${cfg.stake}: ${what} at ${am(pc.p)}`, '#15803d'); hideLater(8000); return { status: 'placed', got: pc.p, stake: cfg.stake }; }
+      if (/(odds|price|line)s? (have |has )?(changed|moved)|accept (new )?(odds|price|changes)\b/i.test(body)) { await restore(); show(`⚠️ FanDuel flagged a price change on ${what} — check the slip`, '#a16207'); hideLater(10000); return { status: 'pending', reason: 'FanDuel flagged a price change after Place — check FanDuel', got: pc.p, stake: cfg.stake }; }
+      if (/bets? placed|placed successfully|bet receipt|(bet|wager) (has been |was |is )?(placed|accepted|confirmed)|successfully placed/i.test(body)) { await restore(); show(`✅ Placed $${cfg.stake}: ${what} at ${am(pc.p)}`, '#15803d'); hideLater(8000); return { status: 'placed', got: pc.p, stake: cfg.stake }; }
     }
     await restore(); show(`🤖 Pressed Place on ${what} — check FanDuel to confirm`, '#a16207'); hideLater(10000);
     return { status: 'pending', reason: 'pressed Place, no receipt seen', got: pc.p, stake: cfg.stake };

@@ -60,7 +60,7 @@ async function run() {
       let { bet, smTab } = queue.shift(); bet = latest[bet.id] || bet;
       const manual = /\|m\d+$/.test(bet.id);
       const cfg = { ...DEF, ...(await get('cfg')).cfg };
-      const base = { id: bet.id, player: bet.player, line: bet.line, market: bet.market, price: bet.price };
+      const base = { id: bet.id, player: bet.player, side: bet.side, line: bet.line, market: bet.market, price: bet.price, via: bet.via || null, money: bet.money ?? null };
       if (!(await isOn())) { if (manual) await log({ ...base, status: 'skipped', reason: 'auto-bet is off' }, smTab); continue; }
       if (Date.now() - (bet.at || 0) > cfg.maxAgeSec * 1000) continue;   // stale copy: Sharp Money re-posts it next scan if it's still a play
       const { done = {}, retry = {} } = await get(['done', 'retry']);
@@ -68,7 +68,10 @@ async function run() {
       if ((retry[bet.id] || 0) > Date.now()) continue;              // skipped recently: wait for the retry time
       const day = etDay(), { spent = {} } = await get('spent');
       if ((spent[day] || 0) + cfg.stake > cfg.dailyMax) { if (!quietLogged[day + bet.id]) { quietLogged[day + bet.id] = 1; await log({ ...base, status: 'skipped', reason: `daily max $${cfg.dailyMax} reached` }, smTab); } continue; }
-      current = bet.id;
+      const sig = `${day}|${bet.player}|${bet.side}|${bet.line}|${bet.market}`.toLowerCase();
+      const { sigs = {} } = await get('sigs');
+      if (sigs[sig]) { if (manual) await log({ ...base, status: 'skipped', reason: 'already bet this today' }, smTab); continue; }
+      current = bet.id; sigs[sig] = Date.now(); await set({ sigs });   // marked before betting, cleared only if it's skipped before Place
       // gap between bets: wait until gapSec after the last bet it placed (the price is re-checked when it's this bet's turn)
       const { lastBetAt = 0 } = await get('lastBetAt'), wait = lastBetAt + cfg.gapSec * 1000 - Date.now();
       if (wait > 0) {
@@ -86,8 +89,9 @@ async function run() {
       const r = await ask(tab.id, { type: 'placeBet', bet, cfg });
       current = null;
       if (r.status === 'loggedout') { await unmark(bet.id); await signedOut(smTab, base); continue; }
+      if (r.status === 'skipped' || r.status === 'loggedout') { const s4 = (await get('sigs')).sigs || {}; s4[sig] = 0; await set({ sigs: s4 }); }
       if (r.status === 'skipped') { await unmark(bet.id); const r2 = (await get('retry')).retry || {}; r2[bet.id] = Date.now() + RETRY_MS; await set({ retry: r2 }); }
-      if (r.status === 'placed' || r.status === 'pending') await set({ lastBetAt: Date.now() });
+      if (r.status === 'placed' || r.status === 'pending') { const s3 = (await get('sigs')).sigs || {}; s3[sig] = Date.now(); await set({ lastBetAt: Date.now(), sigs: s3 }); }
       if (r.status === 'placed' || r.status === 'pending') { const s2 = (await get('spent')).spent || {}; s2[day] = (s2[day] || 0) + cfg.stake; await set({ spent: s2 }); }
       await log({ ...base, ...r }, smTab);
     }
