@@ -4,7 +4,9 @@ const DEF = { on: false, stake: 60, dailyMax: 600, delaySec: 5, centsWorse: 0, m
 const get = k => new Promise(r => chrome.storage.local.get(k, v => r(v)));
 const set = o => new Promise(r => chrome.storage.local.set(o, r));
 const etDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
-let queue = [], busy = false;
+let queue = [], busy = false, current = null; const latest = {}, quietLogged = {};
+const RETRY_MS = 3 * 60e3;   // a play it skipped (price, slip...) is tried again 3 min later if it's still a play
+const unmark = async id => { const d = (await get('done')).done || {}; d[id] = 0; await set({ done: d }); };
 // ON / OFF is yours alone: stays on until you tap it off (Sharp Money's own time windows decide what gets sent).
 // The one exception: FanDuel signed out -> it turns itself off and tells you, so nothing piles up.
 async function isOn() { const { abOn = false } = await get('abOn'); paintBadge(abOn); return abOn; }
@@ -27,7 +29,10 @@ async function log(entry, smTab) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
-  if (msg && msg.type === 'smBet') { queue.push({ bet: msg.bet, smTab: sender.tab && sender.tab.id }); run(); }
+  if (msg && msg.type === 'smBet') {   // Sharp Money re-posts every live play each scan: keep ONE queue entry per play, with its latest price
+    const b = msg.bet; latest[b.id] = b;
+    if (!queue.some(q => q.bet.id === b.id) && current !== b.id) queue.push({ bet: b, smTab: sender.tab && sender.tab.id });
+    run(); }
 });
 
 async function fdTab() {
@@ -52,21 +57,25 @@ async function run() {
   if (busy) return; busy = true;
   try {
     while (queue.length) {
-      const { bet, smTab } = queue.shift();
+      let { bet, smTab } = queue.shift(); bet = latest[bet.id] || bet;
+      const manual = /\|m\d+$/.test(bet.id);
       const cfg = { ...DEF, ...(await get('cfg')).cfg };
       const base = { id: bet.id, player: bet.player, line: bet.line, market: bet.market, price: bet.price };
-      if (!(await isOn())) { await log({ ...base, status: 'skipped', reason: 'auto-bet is off' }, smTab); continue; }
-      if (Date.now() - (bet.at || 0) > cfg.maxAgeSec * 1000) { await log({ ...base, status: 'skipped', reason: 'alert too old' }, smTab); continue; }
-      const { done = {} } = await get('done');
-      if (done[bet.id]) continue;                                   // each alert bets once, ever
+      if (!(await isOn())) { if (manual) await log({ ...base, status: 'skipped', reason: 'auto-bet is off' }, smTab); continue; }
+      if (Date.now() - (bet.at || 0) > cfg.maxAgeSec * 1000) continue;   // stale copy: Sharp Money re-posts it next scan if it's still a play
+      const { done = {}, retry = {} } = await get(['done', 'retry']);
+      if (done[bet.id]) continue;                                   // each play bets once, ever
+      if ((retry[bet.id] || 0) > Date.now()) continue;              // skipped recently: wait for the retry time
       const day = etDay(), { spent = {} } = await get('spent');
-      if ((spent[day] || 0) + cfg.stake > cfg.dailyMax) { await log({ ...base, status: 'skipped', reason: `daily max $${cfg.dailyMax} reached` }, smTab); continue; }
+      if ((spent[day] || 0) + cfg.stake > cfg.dailyMax) { if (!quietLogged[day + bet.id]) { quietLogged[day + bet.id] = 1; await log({ ...base, status: 'skipped', reason: `daily max $${cfg.dailyMax} reached` }, smTab); } continue; }
+      current = bet.id;
       // gap between bets: wait until gapSec after the last bet it placed (the price is re-checked when it's this bet's turn)
       const { lastBetAt = 0 } = await get('lastBetAt'), wait = lastBetAt + cfg.gapSec * 1000 - Date.now();
       if (wait > 0) {
-        if (Date.now() + wait - (bet.at || 0) > cfg.maxAgeSec * 1000) { await log({ ...base, status: 'skipped', reason: `would be ${Math.round((Date.now() + wait - bet.at) / 1000)}s old after the gap between bets` }, smTab); continue; }
         await new Promise(r => setTimeout(r, wait));
-        if (!(await isOn())) { await log({ ...base, status: 'skipped', reason: 'turned off while waiting' }, smTab); continue; }
+        bet = latest[bet.id] || bet;   // freshest price Sharp Money sent while it waited
+        if (!(await isOn())) { current = null; continue; }
+        if (Date.now() - (bet.at || 0) > cfg.maxAgeSec * 1000) { current = null; continue; }   // no longer a play (SM stopped sending it)
       }
       done[bet.id] = Date.now(); await set({ done });                // marked before betting: a crash can't cause a second bet
 
@@ -75,7 +84,9 @@ async function run() {
       else tab = await chrome.tabs.create({ url: bet.url, active: false });
       await waitLoaded(tab.id);
       const r = await ask(tab.id, { type: 'placeBet', bet, cfg });
-      if (r.status === 'loggedout') { await signedOut(smTab, base); continue; }
+      current = null;
+      if (r.status === 'loggedout') { await unmark(bet.id); await signedOut(smTab, base); continue; }
+      if (r.status === 'skipped') { await unmark(bet.id); const r2 = (await get('retry')).retry || {}; r2[bet.id] = Date.now() + RETRY_MS; await set({ retry: r2 }); }
       if (r.status === 'placed' || r.status === 'pending') await set({ lastBetAt: Date.now() });
       if (r.status === 'placed' || r.status === 'pending') { const s2 = (await get('spent')).spent || {}; s2[day] = (s2[day] || 0) + cfg.stake; await set({ spent: s2 }); }
       await log({ ...base, ...r }, smTab);

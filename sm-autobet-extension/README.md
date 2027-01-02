@@ -21,6 +21,6 @@ Bets Sharp Money's FanDuel alerts for you, using your exact SM settings: the sam
    the price is worse than the alert (plus the ¢ you allow), there's no Place button, or it's a parlay.
 3. Types the stake, shows a countdown with **Cancel** (price re-checked every second), presses **Place bet**.
 4. Never accepts a "price changed" prompt. Each alert is bet at most once, even after reloads.
-5. Stops for the day at the daily max. Alerts older than 5 min are skipped.
+5. Every play still on the Sharp Money screen is tried (new or older), once each; a skipped one is retried 3 min later if it is still a play. Borrowed plays bet down to 10c worse than the book they borrow. Stops for the day at the daily max.
 
 Every bet / skip shows as a toast in Sharp Money and in the popup log (it does not post to your Telegram channel).

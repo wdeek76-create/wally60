@@ -69,7 +69,9 @@
     const inp = inputs[0];
     const slip = slipOf(inp, last); if (!slip) return skip('that bet is not in the slip');
     const okPrice = () => { const p = priceIn(slip); if (p == null) return { ok: false, why: "couldn't read the slip price" };
-      return centsOf(p) <= centsOf(bet.price) + (Number(cfg.centsWorse) || 0) ? { ok: true, p } : { ok: false, why: `price moved to ${am(p)}` }; };
+      // OK at the price Sharp Money showed (plus the cents you allow) -- and, for a borrowed play, down to 10c worse than the book it borrows
+      const lim = Math.max(centsOf(bet.price) + (Number(cfg.centsWorse) || 0), bet.floorC != null ? Number(bet.floorC) : -1e9);
+      return centsOf(p) <= lim ? { ok: true, p } : { ok: false, why: `price moved to ${am(p)}` }; };
     let pc = okPrice(); if (!pc.ok) return skip(pc.why);
     // 2) stake
     typeStake(inp, cfg.stake); await sleep(400);
