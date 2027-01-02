@@ -20,14 +20,18 @@
   const hideLater = ms => setTimeout(() => { if (bar) bar.style.display = 'none'; }, ms);
 
   const placeBtn = () => [...document.querySelectorAll('button, [role="button"]')].filter(el => visible(el) && enabled(el)).find(el => PLACE.test(label(el)) && !SKIP.test(label(el))) || null;
-  const stakeInputs = () => [...document.querySelectorAll('input')].filter(i => visible(i) && !i.disabled && /^(text|number|tel|)$/i.test(i.type) &&
-    (/wager|stake|amount|bet|\$/i.test([i.placeholder, i.getAttribute('aria-label'), i.name, i.id].join(' ')) || /decimal|numeric/i.test(i.inputMode || '')));
-  function slipOf(inp, last) {   // nearest box around the stake input that names the player (never the page itself or our own banner)
-    let el = inp; for (let i = 0; i < 14 && el && el !== document.body && el !== document.documentElement; i++, el = el.parentElement) {
+  // every input on the page, shadow DOM included
+  const allInputs = () => { const out = [], walk = root => { root.querySelectorAll('input').forEach(i => out.push(i)); root.querySelectorAll('*').forEach(el => { if (el.shadowRoot) walk(el.shadowRoot); }); }; walk(document); return out; };
+  const typable = i => visible(i) && !i.disabled && !i.readOnly && /^(text|number|tel|)$/i.test(i.type || '') && !/search|email|user|pass|promo|code|zip/i.test([i.placeholder, i.getAttribute('aria-label'), i.name, i.id, i.autocomplete].join(' '));
+  // the stake box(es) for THIS bet: typable inputs whose surrounding box names the player
+  const stakeInputs = last => allInputs().filter(typable).filter(i => slipOf(i, last, 9));
+  const describe = () => allInputs().filter(i => visible(i)).slice(0, 6).map(i => `[${i.type || 'text'}${i.placeholder ? ' "' + i.placeholder + '"' : ''}${i.getAttribute('aria-label') ? ' aria "' + i.getAttribute('aria-label') + '"' : ''}${i.inputMode ? ' ' + i.inputMode : ''}${i.disabled ? ' disabled' : ''}${i.readOnly ? ' readonly' : ''}]`).join(' ') || 'no inputs';
+  function slipOf(inp, last, depth = 14) {   // nearest box around the stake input that names the player (never the page itself or our own banner)
+    let el = inp; for (let i = 0; i < depth && el && el !== document.body && el !== document.documentElement; i++, el = el.parentElement) {
       if (bar && el.contains(bar)) return null; if (last && (el.innerText || '').toLowerCase().includes(last)) return el; } return null; }
   function priceIn(el) {
     const txt = (el.innerText || '').replace(/\u2212/g, '-');
-    const m = txt.match(/(?:^|[\s(])([+-]\d{3,5}|EVEN|EVS)(?=$|[\s)])/im); if (!m) return null;
+    const m = txt.match(/(?:^|[^\d.,$])([+-]\d{3,5}(?![\d.,])|EVEN|EVS)/im); if (!m) return null;   // odds glued to text too ("Threes-132")
     return /^EV/i.test(m[1]) ? 100 : Number(m[1]);
   }
   function typeStake(inp, v) {
@@ -47,12 +51,13 @@
     await sleep(1500);
     if (loggedOut()) { show(`🔒 FanDuel is signed out — auto-bet turned OFF. Log in, then turn it back on.`, '#b91c1c'); return { status: 'loggedout', reason: 'signed out' }; }
     // 1) the slip: exactly one stake box, the bet's player in it, a single-bet Place button
+    const last = String(bet.player || '').trim().split(/\s+/).pop().toLowerCase();
     let inputs = null;
-    for (let i = 0; i < 30; i++) { const s = stakeInputs(); if (s.length) { inputs = s; break; } await sleep(500); }
-    if (!inputs) { if (loggedOut()) { show(`🔒 FanDuel is signed out — auto-bet turned OFF.`, '#b91c1c'); return { status: 'loggedout', reason: 'signed out' }; } return skip('no bet slip (location on?)'); }
+    for (let i = 0; i < 60; i++) { const s = stakeInputs(last); if (s.length) { inputs = s; break; } await sleep(500); }   // up to 30s (location check)
+    if (!inputs) { if (loggedOut()) { show(`🔒 FanDuel is signed out — auto-bet turned OFF.`, '#b91c1c'); return { status: 'loggedout', reason: 'signed out' }; }
+      return skip(`couldn't find the stake box — inputs seen: ${describe()}${document.querySelectorAll('iframe').length ? ' · ' + document.querySelectorAll('iframe').length + ' iframe(s)' : ''}`); }
     if (inputs.length !== 1) return skip('slip has other bets in it — clear it');
     const inp = inputs[0];
-    const last = String(bet.player || '').trim().split(/\s+/).pop().toLowerCase();
     const slip = slipOf(inp, last); if (!slip) return skip('that bet is not in the slip');
     const okPrice = () => { const p = priceIn(slip); if (p == null) return { ok: false, why: "couldn't read the slip price" };
       return centsOf(p) <= centsOf(bet.price) + (Number(cfg.centsWorse) || 0) ? { ok: true, p } : { ok: false, why: `price moved to ${am(p)}` }; };
