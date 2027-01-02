@@ -7,7 +7,7 @@
   const enabled = el => !el.disabled && el.getAttribute('aria-disabled') !== 'true';
   const label = el => (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
   const PLACE = /^(place\b|bet \$|place bet)/i, SKIP = /(remove|clear|cancel|share|login|log in|deposit)/i;
-  const MULTI = /(\b[2-9]\d*\s*bets?\b|parlay|same game|sgp)/i;
+  const MULTI = /(place\s+[2-9]\d*\s+bets\b|\b[2-9]\d*\s+bets\b(?!\S*\$)|parlay|same game|sgp)/i;   // "Place 2 bets" -- never the $ in "Place $60 bet"
   const centsOf = a => a < 0 ? -a - 100 : 100 - a;
   const am = p => (p > 0 ? '+' : '') + p;
 
@@ -19,7 +19,16 @@
   }
   const hideLater = ms => setTimeout(() => { if (bar) bar.style.display = 'none'; }, ms);
 
-  const placeBtn = () => [...document.querySelectorAll('button, [role="button"]')].filter(el => visible(el) && enabled(el)).find(el => PLACE.test(label(el)) && !SKIP.test(label(el))) || null;
+  // FanDuel's "Place $60 bet / TO WIN: $44.12" isn't always a <button>: take a real button if there is one, else the smallest
+  // clickable box whose text starts with "Place" (the click bubbles up to FanDuel's handler)
+  const placeBtn = () => {
+    const ok = el => visible(el) && enabled(el) && PLACE.test(label(el)) && !SKIP.test(label(el)) && label(el).length < 80;
+    const b = [...document.querySelectorAll('button, [role="button"]')].find(ok); if (b) return b;
+    const c = [...document.querySelectorAll('a, div, span, p')].filter(ok); if (!c.length) return null;
+    c.sort((x, y) => { const rx = x.getBoundingClientRect(), ry = y.getBoundingClientRect(); return rx.width * rx.height - ry.width * ry.height; });
+    const leaf = c[0]; let el = leaf;   // climb to the clickable box (pointer cursor) around that text
+    for (let i = 0; i < 5 && el.parentElement; i++) { if (getComputedStyle(el).cursor === 'pointer') return el; el = el.parentElement; }
+    return leaf; };
   // every input on the page, shadow DOM included
   const allInputs = () => { const out = [], walk = root => { root.querySelectorAll('input').forEach(i => out.push(i)); root.querySelectorAll('*').forEach(el => { if (el.shadowRoot) walk(el.shadowRoot); }); }; walk(document); return out; };
   const typable = i => visible(i) && !i.disabled && !i.readOnly && /^(text|number|tel|)$/i.test(i.type || '') && !/search|email|user|pass|promo|code|zip/i.test([i.placeholder, i.getAttribute('aria-label'), i.name, i.id, i.autocomplete].join(' '));
@@ -64,7 +73,7 @@
     let pc = okPrice(); if (!pc.ok) return skip(pc.why);
     // 2) stake
     typeStake(inp, cfg.stake); await sleep(400);
-    let btn = placeBtn();
+    let btn = null; for (let i = 0; i < 10 && !btn; i++) { btn = placeBtn(); if (!btn) await sleep(300); }
     if (!btn) return skip('no Place button');
     if (MULTI.test(label(btn))) return skip(`slip reads "${label(btn).slice(0, 40)}"`);
     // 3) countdown you can cancel (price re-checked every second)
@@ -77,15 +86,23 @@
       pc = okPrice(); if (!pc.ok) return skip(pc.why);
     }
     btn = placeBtn(); if (!btn || MULTI.test(label(btn))) return skip('Place button changed');
-    btn.click();
+    const restore = async () => {};   // FanDuel's Accept odds movements switch is left exactly as you set it
+    pc = okPrice(); if (!pc.ok) return skip(pc.why);   // last price check right before pressing
+    // press Enter in the stake box, like you do (your Enter extension / FanDuel presses Place); only if nothing happened
+    // after 3s does it click the Place button itself -- never both
+    const enter = t => inp.dispatchEvent(new KeyboardEvent(t, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    inp.focus(); enter('keydown'); enter('keypress'); enter('keyup');
+    const gone = () => !inp.isConnected || !visible(inp) || /bets? placed|placed successfully|bet receipt|your bet (is|was) placed/i.test((document.body.innerText || '').slice(0, 20000));
+    for (let i = 0; i < 6 && !gone(); i++) await sleep(500);
+    if (!gone()) { const b2 = placeBtn(); if (b2 && !MULTI.test(label(b2))) b2.click(); }
     // 4) confirmation (a price-change prompt is never accepted)
     for (let i = 0; i < 24; i++) {
       await sleep(500);
-      const body = (document.body.innerText || '').slice(0, 20000);
-      if (/(odds|price|line)s? (have |has )?changed|accept (new )?(odds|price|changes)/i.test(body)) return skip('FanDuel says the price changed — not accepted');
-      if (/bets? placed|placed successfully|bet receipt|your bet (is|was) placed/i.test(body)) { show(`✅ Placed $${cfg.stake}: ${what} at ${am(pc.p)}`, '#15803d'); hideLater(8000); return { status: 'placed', got: pc.p, stake: cfg.stake }; }
+      const body = (document.body.innerText || '').slice(0, 20000).replace(/accept odds movements?/ig, '');   // the slip's own setting, not a prompt
+      if (/(odds|price|line)s? (have |has )?(changed|moved)|accept (new )?(odds|price|changes)\b/i.test(body)) { await restore(); return skip('FanDuel says the price changed — not accepted'); }
+      if (/bets? placed|placed successfully|bet receipt|your bet (is|was) placed/i.test(body)) { await restore(); show(`✅ Placed $${cfg.stake}: ${what} at ${am(pc.p)}`, '#15803d'); hideLater(8000); return { status: 'placed', got: pc.p, stake: cfg.stake }; }
     }
-    show(`🤖 Pressed Place on ${what} — check FanDuel to confirm`, '#a16207'); hideLater(10000);
+    await restore(); show(`🤖 Pressed Place on ${what} — check FanDuel to confirm`, '#a16207'); hideLater(10000);
     return { status: 'pending', reason: 'pressed Place, no receipt seen', got: pc.p, stake: cfg.stake };
   }
 
