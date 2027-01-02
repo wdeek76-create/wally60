@@ -482,6 +482,8 @@ const NFL_MKTS = [
           ['rec_yds','Rec Yds',   m=>has(m,'receiving yards')&&!m.includes('+')],
           ['rec','Receptions',    m=>has(m,'reception')&&!has(m,'longest')&&!m.includes('+')],
           ['atd','Anytime TD',    m=>has(m,'anytime')&&has(m,'touchdown')],
+          ['total','Game Total',  m=>/^(total points|points total|total|game total|totals)$/.test(m.trim())],
+          ['ml','Moneyline',      m=>/^(moneyline|money line)$/.test(m.trim())],
         ];
 const fxCardOf = (S,f) => S.league ? ((f.tournament?.name)||etDateKey(f.start_date)) : (f.league?.name||f.tournament?.name||S.label);
 async function fetchFixturesRaw(S, say){
@@ -713,6 +715,7 @@ function smRecordBet(t){
   // background $150 tier (under the minimum, never sent): its own section only, kept out of the real record
   if(t.small){ [R.all, D].forEach(S=>{ S.small=S.small||{}; smRecAdd(S.small,'All',t); smRecAdd(S.small,L.market,t); smRecAdd(S.small,L.side,t); }); return; }
   // background markets: their own section (by prop, prop + side, arb size), not the real record
+  if(t.smMain){ [R.all, D].forEach(S=>{ S.mains=S.mains||{}; smRecAdd(S.mains,'All',t); smRecAdd(S.mains, t.mainKey||smMainKey(t), t); }); return; }
   if(t.bgMk){ [R.all, D].forEach(S=>{ S.bgmk=S.bgmk||{}; smRecAdd(S.bgmk,'All',t); smRecAdd(S.bgmk,L.market,t); smRecAdd(S.bgmk,`${L.market} ${L.side}`,t); smRecAdd(S.bgmk,`${L.market} · ${L.hold}`,t); }); return; }
   [R.all, D].forEach(S=>{ SM_SECS.forEach(k=>{ S[k]=S[k]||{}; }); smRecAdd(S.head,'all',t); smRecAdd(S.head, muted?'muted':'sent', t); smRecAdd(S.tip, smTipLab(t), t);
     if(!muted) ['sport','market','side','source','exch','exchHold','hold','srcHold','react','money','news'].forEach(k=>smRecAdd(S[k], L[k], t)); });
@@ -795,6 +798,25 @@ const SOFT_BOOKS = ['fanduel'];   // FanDuel props only -- the bet105 channel an
 const SHARP_REQ_BOOKS = ['Novig','Prophet X','Kalshi','FanDuel'];
 const SHARP_MARKETS = { nfl:['rec','rush_yds'], nba:['pts','pra','3pm','reb','ast','pr','pa','ra','stl','blk'], wnba:['pts','pra','3pm','reb','ast'], nhl:['sog','ag','sv'] };
 const SHARP_YESNO = new Set(['atd','ag']);
+// ── FanDuel MAIN LINES, tracked in the background ($500+ exchange money): graded into their own records (which start
+// from your running totals below), never sent unless you switch a market on (Telegram: /mains menu).
+const SM_MAIN_MKS = { nba:['total','spread','ml','tt'], nfl:['total','ml'] };
+Object.entries(SM_MAIN_MKS).forEach(([k,l])=>{ SHARP_MARKETS[k]=[...new Set([...(SHARP_MARKETS[k]||[]), ...l])]; });
+const SM_MAIN_MIN = 500;
+// record lines: key = sport|market|side (totals split Over / Under), with your record so far as the starting point
+const SM_MAIN_REC = [
+  ['nba|total|under','NBA Totals Unders',{w:699,l:559,u:105.65}], ['nba|total|over','NBA Totals Overs',{w:510,l:466,u:26.6}],
+  ['nba|tt|all','NBA Team Totals',{w:22,l:9,u:18.58}], ['nba|spread|all','NBA Spread',{w:710,l:548,u:11.22}], ['nba|ml|all','NBA Moneyline',{w:149,l:153,u:8.86}],
+  ['nfl|total|over','NFL Totals Overs',{w:90,l:63,u:24.18}], ['nfl|total|under','NFL Totals Unders',{w:114,l:103,u:20.37}], ['nfl|ml|all','NFL Moneyline',{w:87,l:22,p:2,u:33.32}],
+  ['ncaab|total|over','NCAAB Totals Overs',{w:400,l:298,u:70.91}], ['ncaab|total|under','NCAAB Totals Unders',{w:495,l:428,u:40.82}], ['ncaab|spread|all','NCAAB Spread',{w:487,l:390,u:58.53}],
+  ['ncaaf|spread|all','NCAAF Spread',{w:1089,l:1089,u:46.33}], ['ncaaf|ml|all','NCAAF Moneyline',{w:274,l:274,u:16.64}],
+  ['tennis|ml|all','Tennis Moneyline',{w:283,l:269,p:30,u:45.27}], ['tennis|gspread|all','Tennis Game Spread',{w:110,l:86,p:7,u:41.28}] ];
+const SM_MAIN_LBL = Object.fromEntries(SM_MAIN_REC.map(([k,l])=>[k,l]));
+const smIsMain = x => SHARP_MAINS.has(x?.mk||x?.mkey) && ((x?.tgt||x?.bookKey||'fanduel')==='fanduel');
+const smMainKey = x => { const sk=x.sk||x.sportKey, mk=x.mk||x.mkey, sd=String(x.side||'').toLowerCase(); return `${sk}|${mk}|${mk==='total'||mk==='h1_total' ? (sd==='over'?'over':'under') : 'all'}`; };
+let smMainSend = new Set((()=>{ try{ return JSON.parse(LS.get('sm_main_send','[]'))||[]; }catch(e){ return []; } })());
+const smMainSending = x => smMainSend.has(smMainKey(x));
+const smMainQuiet = x => smIsMain(x) && !smMainSending(x);   // a background main: tracked, not sent / shown / auto-bet
 // props that alert on overs as well as unders
 const SHARP_OVERS_TOO = new Set(['nhl|sog']);
 // P+R / P+A / R+A / steals / blocks: sent at $250+ (SM_BG_SEND, their own minimum); $150 up to $250 is
@@ -825,7 +847,7 @@ const ML_MKS = new Set(['ml','h1_ml']);
 const TOT_MKS = new Set(['total','h1_total','tt','h1_tt']);             // over/under, both sides scanned
 const GAME_TOT_MKS = new Set(['total','h1_total']);                     // the whole game, not one team
 const MAIN_LBL = { total:'GAME TOTAL', ml:'MONEYLINE', spread:'SPREAD', h1_total:'1H TOTAL', h1_ml:'1H MONEYLINE', h1_spread:'1H SPREAD', tt:'TEAM TOTAL', h1_tt:'1H TEAM TOTAL' };
-const sharpMinFor = e => e.tgt!=='fanduel' && SHARP_MAINS.has(e.mk) ? Math.max(5000, sharpMin) : smBgMk(e) ? SM_BG_SEND : sharpMin;
+const sharpMinFor = e => (e.tgt||'fanduel')==='fanduel' && SHARP_MAINS.has(e.mk) ? SM_MAIN_MIN : e.tgt!=='fanduel' && SHARP_MAINS.has(e.mk) ? Math.max(5000, sharpMin) : smBgMk(e) ? SM_BG_SEND : sharpMin;
 const SM_SMALL = 150;   // background tier: $150 up to the minimum is tracked (never sent) to see how those do
 const sharpQual = e => e.kind==='10c' ? !e.gone : e.L.total>=sharpMinFor(e);
 // Bet link that works on a phone and in Discord: FanDuel gets its https addToBetslip link (opens
@@ -964,7 +986,7 @@ function sharpScan(sk, rows){
       // each target book is its own play (FanDuel and bet105 alert separately)
       SOFT_BOOKS.forEach(tb=>{
       if((mk==='atd'||mk==='sv') && tb!=='fanduel') return;   // anytime TD Yes / goalie saves Under: FanDuel only
-      if(SHARP_MAINS.has(mk) && tb==='fanduel') return;        // main lines: bet105 / BetOnline only -- FanDuel is player props only
+      if(SHARP_MAINS.has(mk) && tb==='fanduel' && !(SM_MAIN_MKS[sk]||[]).includes(mk)) return;   // FanDuel mains: only the background-tracked ones
       if(tb==='betonline' && !SHARP_MAINS.has(mk)) return;      // BetOnline: main lines only
       const soft = own.filter(o=>o._sd===side && at(o) && canonBook(o.sportsbook)===tb).sort((a,b)=>toDec(b.price)-toDec(a.price));
       if(soft.length){ const k0=`${sk}|${g}|${side}|${line}${tb==='fanduel'?'':'|'+tb}`; smFdNow[k0]={ price:Number(soft[0].price), total:arbLadder(opp, soft[0].price).total, at:Date.now() }; }
@@ -1016,7 +1038,7 @@ const TIP_LAG = {};   // the 10 min NBA/WNBA lag is now applied to the fixture s
 const tipAt = (sk, start) => new Date(start).getTime() + (TIP_LAG[sk]||0);
 const sharpLive = e => e.f ? (e.f.live || tipAt(e.sk, e.f.start) <= Date.now()) : false;
 function sharpList(){
-  return Object.values(sharpTape).filter(e=>sharpQual(e) && !sharpLive(e) && sharpSportOn(e.sk) && !(smBgMk(e) && e.tgt==='bet105'));
+  return Object.values(sharpTape).filter(e=>sharpQual(e) && !sharpLive(e) && sharpSportOn(e.sk) && !(smBgMk(e) && e.tgt==='bet105') && !smMainQuiet(e));
 }
 const edgeTxt = e => e==null ? '' : e>1e-7 ? `ARB +${e.toFixed(1)}%` : e>=-1e-7 ? 'DIRECT MATCH' : `LOW HOLD ${(-e).toFixed(1)}%`;
 const c10Txt = e => `${e.c10.cents}c vs ${bookShort(e.c10.book)} ${fmtAm(e.c10.price)}`;
@@ -1386,7 +1408,7 @@ function sharpAutoTrack(e, small, bg){
     playerKey:e.key, playerName:e.player, pid:e.pid, headshot:'', teamAb:'', teamLogo:'',
     mkey:e.mk, marketLabel:marketLabel(e.sk,e.mk), marketNames:[...new Set(e.own.map(x=>x.market))], side:tSide, line:e.line??null,
     price:Number(o.price), book:bookLabel(o.sportsbook), bookKey:bk, pinned:true, trackedAt:Date.now(), mainLineAtTrack:mainLineOf(e.own, e.side),
-    isTeam:false, teamSide:null, favDog:null, stakeUnits:null, isGame:false, teamSel, betLine, sharpLiq:e.L.total, sharpEdge:o._edge, via:e.via||null, rw:smRwFlag(e)||null, ...(small?{ small:true }:{}), ...(bg?{ bgMk:true }:{}),
+    isTeam:false, teamSide:null, favDog:null, stakeUnits:null, isGame:false, teamSel, betLine, sharpLiq:e.L.total, sharpEdge:o._edge, via:e.via||null, rw:smRwFlag(e)||null, ...(small?{ small:true }:{}), ...(smIsMain(e)?{ smMain:true, mainKey:smMainKey(e) }:{}), ...(bg?{ bgMk:true }:{}),
     exBy:(()=>{ const m={}; (e.L.rows||[]).forEach(l=>Object.entries(l.by||{}).forEach(([k,v])=>{ m[k]=Math.round((m[k]||0)+v); })); return Object.keys(m).length?m:null; })(),
     snapshots:[snap], live:null, actual:null, result:null, open:null, close:null });
   saveTracked();
@@ -1450,6 +1472,7 @@ function sharpCheckPings(sk){
     // new play, or its money grew by SHARP_PING_STEP since the last alert
     if(prev && e.L.total - prev.$ < SHARP_PING_STEP) return;
     sharpPinged[e.k]={ $:e.L.total, at:Date.now() }; changed=true;
+    if(smMainQuiet(e)){ sharpAutoTrack(e); return; }   // FanDuel main line you haven't switched on: tracked + graded only
     // Discord + tracker always; the on-screen banner/notification only with Pings on
     // muted time-to-tip windows: tracked as usual, just not sent
     const ob=e.f?.start ? outBucket({ start:e.f.start, trackedAt:Date.now() }) : null;
@@ -1459,7 +1482,7 @@ function sharpCheckPings(sk){
   });
   // SM Auto-Bet extension (if installed): EVERY FanDuel play on screen that's still a play -- new or older -- each scan.
   // The extension bets each one once (and retries one it skipped later), so re-posting is safe.
-  Object.values(sharpTape).filter(e=>e.sk===sk && sharpQual(e) && !sharpLive(e) && !SM_NO_SEND(e)).forEach(e=>{
+  Object.values(sharpTape).filter(e=>e.sk===sk && sharpQual(e) && !sharpLive(e) && !SM_NO_SEND(e) && !SHARP_MAINS.has(e.mk)).forEach(e=>{
     const ob=e.f?.start ? outBucket({ start:e.f.start, trackedAt:Date.now() }) : null; if(!smWindowMuted(e.sk, ob)) smAutoBetPost(e); });
   // $150 tier: FanDuel props with $150+ but under the minimum -- tracked quietly, nothing sent or pinged
   // (P+R / P+A / R+A / steals / blocks under $250 go to their own "background markets" section)
@@ -1728,7 +1751,7 @@ let sportKey = null, fixtures = [], players = [], mainRows = [], viewMode = 'sha
 // ───────────────────────── tracker (this page's own; separate from PocketMarket's) ─────────────────────────
 let tracked = (()=>{ try{ return JSON.parse(LS.get('sm_tracked','[]'))||[]; }catch(e){ return []; } })();
 // FanDuel's tracker is player props only: drop any FD game total / ML / spread tracked before that rule
-tracked = tracked.filter(t=>!((t.bookKey||'fanduel')==='fanduel' && ['total','ml','spread'].includes(t.mkey)));
+tracked = tracked.filter(t=>t.smMain || !((t.bookKey||'fanduel')==='fanduel' && ['total','ml','spread'].includes(t.mkey)));
 // a save that still fails after clearing the odds caches: say so instead of losing it quietly
 // ── storage: this page shares ~5 MB of phone storage with the other tools opened from the same place (the prop
 // screen's odds caches can take most of it). smFreeSpace() clears what can be rebuilt and slims old in-game bets
@@ -1816,7 +1839,7 @@ function trackCardHtml(t){
     <div class="tkt"><span class="tkpl">${esc(titleCase(t.playerName))}</span>${res}</div>
     <div class="tkb">${esc(sideTxt(t))}${t.line!=null?' '+t.line:''} ${esc(t.marketLabel||'')} - <b>${esc(bookShort(t.bookKey||t.book))} ${fmtAm(t.price)}</b>${t.sharpLiq ? (t.sharpEdge!=null && Number(t.sharpEdge.toFixed(1))>0 ? ` - ${usd(t.sharpLiq)} arb money - +${Number(t.sharpEdge).toFixed(1)}% arb` : ` - ${usd(t.sharpLiq)} at 0% hold`) : ''}</div>
     ${hrsOut(t)!=null&&hrsOut(t)>0?`<div class="tkm">Tracked ${hrsOut(t)<1?Math.round(hrsOut(t)*60)+'m':hrsOut(t).toFixed(1)+'h'} before tip</div>`:''}
-    ${t.small?`<div class="tkm" style="color:#94a3b8">$${SM_SMALL}+ tier · background only (not sent)</div>`:''}${t.bgMk?`<div class="tkm" style="color:#94a3b8">Background market · under $${SM_BG_SEND} · not sent</div>`:''}${t.via?`<div class="tkm">Via ${esc(bookShort(t.via.book))} ${fmtAm(t.via.price)} - ${t.via.cents??0}c</div>`:''}
+    ${t.smMain?`<div class="tkm" style="color:#94a3b8">🏟 FanDuel main line · ${smMainSend.has(t.mainKey)?'sent':'background only (not sent)'}</div>`:''}${t.small?`<div class="tkm" style="color:#94a3b8">$${SM_SMALL}+ tier · background only (not sent)</div>`:''}${t.bgMk?`<div class="tkm" style="color:#94a3b8">Background market · under $${SM_BG_SEND} · not sent</div>`:''}${t.via?`<div class="tkm">Via ${esc(bookShort(t.via.book))} ${fmtAm(t.via.price)} - ${t.via.cents??0}c</div>`:''}
     <div class="tkm">${esc(t.away||'')} @ ${esc(t.home||'')}${t.start?` - ${etDay(t.start)} ${etTime(t.start)}`:''}${t.score?` - ${esc(t.score)}`:''}${act?` - ${act}`:''}</div>
     <div class="tka"><button data-tkprice="${t.id}">Edit odds</button>${!t.final?`<button data-tkgrade="${t.id}|win">W</button><button data-tkgrade="${t.id}|loss">L</button>`:`<button data-tkgrade="${t.id}|">Reopen</button>`}<button data-tkrm="${t.id}">Remove</button></div>
   </div>`;
@@ -2620,7 +2643,8 @@ const TGC_HELP = `📱 <b>Smart Money commands</b> (or /menu for buttons)
 /discord pause|resume · /telegram pause|resume
 /recap · post the FD recap · /liverecap · post the in-game recap
 /open · bets you took · /sent · all sent · /record · today + all-time
-/backup · post a backup now`;
+/backup · post a backup now
+/mains [nba|nfl] · open FanDuel main lines · /mainsrec · their records`;
 async function tgcRun(chat, txt, quiet){
   const [cmd0, ...args]=String(txt||'').trim().split(/\s+/); const cmd=cmd0.toLowerCase().replace(/^\//,'').replace(/@.*$/,''), a=(args[0]||'').toLowerCase();
   let r='';
@@ -2651,13 +2675,18 @@ async function tgcRun(chat, txt, quiet){
     // /open = only the bets you took (👍 / ✅ Took it) · /sent = everything sent that's still open
     case 'open': case 'sent': { smVoidStale();
       const today=etToday(), live=t=>{ const st=t.start?new Date(t.start).getTime():NaN; return isNaN(st) || etDayOf(st)>=today || Date.now()<st; };
-      const sent=tracked.filter(t=>t.src==='sharp' && !t.final && !t.small && !t.bgMk && !smMuted(t) && live(t)), took=sent.filter(t=>t.reacted);
+      const sent=tracked.filter(t=>t.src==='sharp' && !t.final && !t.small && !t.bgMk && !t.smMain && !smMuted(t) && live(t)), took=sent.filter(t=>t.reacted);
       const ln=t=>tgEsc(`${titleCase(t.playerName||'')} ${sideTxt(t)} ${t.line??''} ${t.marketLabel||t.mkey} ${fmtAm(t.price)}`.replace(/\s+/g,' '));
       r = cmd==='open'
         ? (took.length ? `👍 <b>Taken · open (${took.length})</b>\n`+took.slice(0,60).map(ln).join('\n') : '👍 <b>Taken · open (0)</b>\nNo taken bets open. /sent = everything sent')
         : (sent.length ? `📋 <b>All sent · open (${sent.length})</b>\n`+sent.slice(0,60).map(t=>(t.reacted?'👍 ':'')+ln(t)).join('\n') : '📋 <b>All sent · open (0)</b>\nNo open bets');
       break; }
     case 'record': r=tgcStatus().split('\n').slice(-3).join('\n'); break;
+    case 'mains': case 'main': r=smMainsOpenTxt(a||'all'); break;
+    case 'mainsrec': case 'mainrec': r=smMainsRecTxt(); break;
+    case 'mainsend': { const k=String(args[0]||''); if(!SM_MAIN_LBL[k]){ r='Which one? Use the 🏟 Mains buttons.'; break; }
+      const on = args[1] ? /^on$/i.test(args[1]) : !smMainSend.has(k); on?smMainSend.add(k):smMainSend.delete(k); LS.set('sm_main_send', JSON.stringify([...smMainSend]));
+      r=`${on?'🔔 Sending':'🔕 Background only'}: ${SM_MAIN_LBL[k]}`; break; }
     case 'backup': { const h=LS.get('sm_backup_hook',''); if(!h){ r='No backup channel set on the page'; break; } try{ await smAutoBackup?.(true); r='Backup posted'; }catch(e){ r='Backup failed'; } break; }
     default: r=`Didn't get "${tgEsc(cmd0)}". /help for the list.`;
   }
@@ -2678,10 +2707,31 @@ function tgcKeyboard(){
     ex.map(v=>b(`${nlKalMin===v?'✅':''}Live ${v?usd(v):'any'}`, `exmin ${v}`)),
     [b(smDcPaused?'Discord ⏸':'Discord ON','discord'), b(smTgPaused?'Telegram ⏸':'Telegram ON','telegram')],
     [b('📊 FD recap','recap'), b('📊 Live recap','liverecap'), b('👍 Taken','open'), b('📋 All sent','sent')],
-    [b('🔄 Refresh','menu'), b('💾 Backup','backup')],
+    [b('🏟 Mains','mainsmenu'), b('🔄 Refresh','menu'), b('💾 Backup','backup')],
   ]};
 }
 const tgcMenuText = () => tgcStatus()+'\n\n<i>Rows: scan · money min · sports · send windows · live / UFC · live exchange min · alerts · actions</i>';
+// 🏟 Mains: open ones (all / by sport), the records (your totals + what's been graded since), send on / off per market
+function tgcMainsKb(){ const b=(text, cmd)=>({ text, callback_data:cmd });
+  const live=SM_MAIN_REC.filter(([k])=>SM_MAIN_MKS[k.split('|')[0]]);
+  const rows=[[b('📋 Open · All','mains all'), ...Object.keys(SM_MAIN_MKS).map(sk=>b(`📋 ${SPORTS[sk]?.label||sk}`, `mains ${sk}`))], [b('📊 Records','mainsrec')]];
+  for(let i=0;i<live.length;i+=2) rows.push(live.slice(i,i+2).map(([k,l])=>b(`${smMainSend.has(k)?'🔔':'🔕'} ${l}`, `mainsend ${k}`)));
+  rows.push([b('⬅ Main menu','menu')]); return { inline_keyboard:rows }; }
+async function tgcMains(chat, msgId){ const fd=new FormData(); fd.append('chat_id', chat); fd.append('parse_mode','HTML');
+  fd.append('text', '🏟 <b>FanDuel main lines</b> · tracked in the background at '+usd(SM_MAIN_MIN)+'+\n🔔 = also sent as alerts · 🔕 = background only (tap to switch)'); fd.append('reply_markup', JSON.stringify(tgcMainsKb()));
+  try{ if(msgId){ fd.append('message_id', String(msgId)); await tgApi('editMessageText', fd); } else await tgApi('sendMessage', fd); }catch(e){} }
+function smMainLine(t){ const sd=String(t.side||'').toLowerCase(), game=`${t.away||''} @ ${t.home||''}`.trim();
+  const what = t.mkey==='total' ? `${game} ${sd==='over'?'Over':'Under'} ${t.line}` : t.mkey==='tt' ? `${titleCase(t.playerName||'')} ${sd==='over'?'o':'u'}${t.line??''} TT` : `${titleCase(t.playerName||'')}`;
+  const when = t.start ? `${etTime(t.start)}` : '';
+  return tgEsc(`${SPORTS[t.sportKey]?.label||t.sportKey} · ${what} ${fmtAm(t.price)}${t.sharpLiq?` · ${usd(t.sharpLiq)}`:''}${when?` · ${when}`:''}`.replace(/\s+/g,' ')); }
+function smMainsOpenTxt(sk){ const L=tracked.filter(t=>t.src==='sharp' && t.smMain && !t.final && (sk==='all' || t.sportKey===sk)).sort((a,b)=>new Date(a.start)-new Date(b.start));
+  return L.length ? `🏟 <b>Open mains${sk!=='all'?' · '+(SPORTS[sk]?.label||sk):''} (${L.length})</b>\n`+L.slice(0,60).map(t=>`${smMainSend.has(t.mainKey||smMainKey(t))?'🔔':'▫️'} ${smMainLine(t)}`).join('\n') : `🏟 <b>Open mains${sk!=='all'?' · '+(SPORTS[sk]?.label||sk):''}</b>\nNone open right now.`; }
+// each line: your running total + everything graded here since (W-L-P, units, ROI on what's been tracked here)
+function smMainsRecTxt(){ const by={}; tracked.filter(t=>t.src==='sharp' && t.smMain && t.final && t.result && t.result!=='void').forEach(t=>{ smRecAdd(by, t.mainKey||smMainKey(t), t); });
+  const f=n=>(n>=0?'+':'')+n.toFixed(2)+'u';
+  const rows=SM_MAIN_REC.map(([k,l,b0])=>{ const r=by[k]||smR0(), w=b0.w+r.w, lo=b0.l+r.l, p=(b0.p||0)+r.p, u=b0.u+r.u;
+    return `<b>${tgEsc(l)}</b> ${w}-${lo}${p?'-'+p:''} ${f(u)}${r.n?` <i>(here ${r.w}-${r.l}${r.p?'-'+r.p:''} ${f(r.u)}${r.s?` · ${(r.u/r.s*100).toFixed(1)}% ROI`:''})</i>`:''}${SM_MAIN_MKS[k.split('|')[0]]?'':' · not scanned yet'}`; });
+  return '📊 <b>Main lines record</b> (your totals + graded here since)\n'+rows.join('\n'); }
 async function tgcMenu(chat, msgId){
   const fd=new FormData(); fd.append('chat_id', chat); fd.append('text', tgcMenuText()); fd.append('parse_mode','HTML'); fd.append('reply_markup', JSON.stringify(tgcKeyboard()));
   try{ if(msgId){ fd.append('message_id', String(msgId)); await tgApi('editMessageText', fd); } else await tgApi('sendMessage', fd); }catch(e){ /* "message is not modified" etc. */ }
@@ -2723,6 +2773,9 @@ async function tgcButton(q){
   const say=['open','sent','recap','liverecap','backup'].includes(cmd.split(' ')[0]);
   let answered=false; const ack=t=>{ if(answered) return; answered=true; try{ const fd=new FormData(); fd.append('callback_query_id', q.id); if(t) fd.append('text', String(t).replace(/<[^>]+>/g,'').split('\n')[0].slice(0,190)); tgApi('answerCallbackQuery', fd); }catch(e){} };
   if(say) ack('Working…');   // slow ones: stop the spinner first
+  if(cmd==='mainsmenu'){ ack('Mains'); await tgcMains(chat, q.message?.message_id); return; }
+  if(/^mainsend /.test(cmd)){ const r0=await tgcRun(chat, cmd, true); ack(r0); await tgcMains(chat, q.message?.message_id); return; }
+  if(/^(mains|mainsrec)\b/.test(cmd)){ ack('Sent'); await tgcRun(chat, cmd); return; }
   const r=cmd==='menu' ? 'Updated' : await tgcRun(chat, cmd, !say);
   ack(r);
   await tgcMenu(chat, q.message?.message_id);
